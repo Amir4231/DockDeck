@@ -22,7 +22,9 @@ use crate::services::validation::{
     parse_bulk_env, parse_cpu_limit, parse_memory_limit_mb, validate_env_key, validate_port,
     validate_service_name, validate_slug, validate_subdomain,
 };
-use crate::services::workflow_gen::{SecretChecklistItem, StackPreset, generate_github_workflow};
+use crate::services::workflow_gen::{
+    SecretChecklistItem, StackPreset, TriggerMode, generate_github_workflow,
+};
 use crate::state::AppState;
 
 // ── Templates ────────────────────────────────────────────────────────────────
@@ -77,6 +79,7 @@ struct ProjectWorkflowTemplate {
     project: Project,
     preset: String,
     preset_label: String,
+    trigger_mode: String,
     workflow_yaml: String,
     checklist: Vec<SecretChecklistItem>,
     webhook_url: String,
@@ -114,6 +117,8 @@ pub struct FlashQuery {
 pub struct WorkflowQuery {
     #[serde(default)]
     pub preset: String,
+    #[serde(default)]
+    pub mode: String,
     pub flash: Option<String>,
 }
 
@@ -134,6 +139,10 @@ pub struct ProjectFormPayload {
     pub memory_limit_mb: String,
     #[serde(default)]
     pub cpu_limit: String,
+    #[serde(default)]
+    pub auto_deploy: Option<String>,
+    #[serde(default)]
+    pub auto_deploy_interval_secs: Option<i64>,
     /// JSON-encoded array of `{subdomain, container_service, internal_port}`
     #[serde(default)]
     pub routes_json: String,
@@ -203,6 +212,11 @@ pub async fn create(
     };
     let memory_limit_mb = parse_memory_limit_mb(&form.memory_limit_mb)?;
     let cpu_limit = parse_cpu_limit(&form.cpu_limit)?;
+    let auto_deploy: i64 = if form.auto_deploy.is_some() { 1 } else { 0 };
+    let auto_deploy_interval_secs = form
+        .auto_deploy_interval_secs
+        .unwrap_or(60)
+        .clamp(30, 86_400);
 
     let routes = parse_and_validate_routes(&form.routes_json)?;
 
@@ -232,10 +246,10 @@ pub async fn create(
         r#"
         INSERT INTO projects (
             name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml,
-            memory_limit_mb, cpu_limit,
+            memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs,
             webhook_secret_hash, webhook_token_encrypted, created_at, updated_at
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
         RETURNING id
         "#,
     )
@@ -247,6 +261,8 @@ pub async fn create(
     .bind(&form.custom_compose_yaml)
     .bind(memory_limit_mb)
     .bind(&cpu_limit)
+    .bind(auto_deploy)
+    .bind(auto_deploy_interval_secs)
     .bind(&token_hash)
     .bind(&token_encrypted)
     .bind(&now)
@@ -399,6 +415,11 @@ pub async fn update(
     };
     let memory_limit_mb = parse_memory_limit_mb(&form.memory_limit_mb)?;
     let cpu_limit = parse_cpu_limit(&form.cpu_limit)?;
+    let auto_deploy: i64 = if form.auto_deploy.is_some() { 1 } else { 0 };
+    let auto_deploy_interval_secs = form
+        .auto_deploy_interval_secs
+        .unwrap_or(60)
+        .clamp(30, 86_400);
 
     let routes = parse_and_validate_routes(&form.routes_json)?;
 
@@ -426,8 +447,9 @@ pub async fn update(
         r#"
         UPDATE projects
         SET name = ?1, repo_url = ?2, image_ref = ?3, compose_mode = ?4, custom_compose_yaml = ?5,
-            memory_limit_mb = ?6, cpu_limit = ?7, updated_at = ?8
-        WHERE id = ?9
+            memory_limit_mb = ?6, cpu_limit = ?7, auto_deploy = ?8, auto_deploy_interval_secs = ?9,
+            updated_at = ?10
+        WHERE id = ?11
         "#,
     )
     .bind(&name)
@@ -437,6 +459,8 @@ pub async fn update(
     .bind(&form.custom_compose_yaml)
     .bind(memory_limit_mb)
     .bind(&cpu_limit)
+    .bind(auto_deploy)
+    .bind(auto_deploy_interval_secs)
     .bind(&now)
     .bind(project.id)
     .execute(&mut *tx)
@@ -601,6 +625,7 @@ pub async fn workflow_page(
     let telemetry = state.telemetry.snapshot(connected);
 
     let preset = StackPreset::from_str(&query.preset);
+    let trigger_mode = TriggerMode::from_str(&query.mode, project.auto_deploy != 0);
     let build_args: Vec<(String,)> = sqlx::query_as(
         "SELECT key FROM env_vars WHERE project_id = ?1 AND is_build_arg = 1 ORDER BY key ASC",
     )
@@ -621,6 +646,7 @@ pub async fn workflow_page(
         &state.config.panel_tailscale_url,
         &webhook_token,
         preset,
+        trigger_mode,
         &build_arg_keys,
     );
 
@@ -637,6 +663,7 @@ pub async fn workflow_page(
         project,
         preset: preset.key().to_string(),
         preset_label: preset.label().to_string(),
+        trigger_mode: trigger_mode.key().to_string(),
         workflow_yaml: generated.yaml,
         checklist: generated.checklist,
         webhook_url,
@@ -717,6 +744,106 @@ pub async fn deploy_now(
     } else {
         Ok(Redirect::to(&format!(
             "/projects/{}?deploy_id={}&flash=Deployment+%23{}+started",
+            slug, deploy_id, deploy_id
+        ))
+        .into_response())
+    }
+}
+
+/// POST /projects/{slug}/check-update
+/// Checks remote registry manifest on demand (no 24/7 polling).
+/// Only triggers a deploy if a newer image digest is available.
+pub async fn check_update(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let project = fetch_project_by_slug(&state, &slug).await?;
+    if project.image_ref.trim().is_empty() {
+        return Err(AppError::Validation(
+            "Configure a Container Image Ref first to check for updates.".into(),
+        ));
+    }
+
+    if project.image_ref.to_ascii_lowercase().starts_with("ghcr.io/") {
+        let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+            "SELECT key, value_encrypted FROM settings WHERE key IN ('ghcr_username', 'ghcr_token')",
+        )
+        .fetch_all(&state.pool)
+        .await?;
+        let mut user = String::new();
+        let mut token = String::new();
+        for (k, blob) in rows {
+            if let Ok(v) = state.crypto.decrypt(&blob) {
+                if k == "ghcr_username" {
+                    user = v;
+                } else if k == "ghcr_token" {
+                    token = v;
+                }
+            }
+        }
+        if !user.is_empty() && !token.is_empty() {
+            let _ = state.docker.ghcr_login(&user, &token).await;
+        }
+    }
+
+    let remote_fp = match state.docker.remote_manifest_fingerprint(&project.image_ref).await {
+        Ok(fp) => fp,
+        Err(err) => {
+            let msg = format!("Could not check registry: {}", err);
+            if headers.contains_key("hx-request") {
+                return Ok(render_template(ToastTemplate {
+                    message: msg,
+                    is_error: true,
+                })?
+                .into_response());
+            }
+            return Ok(Redirect::to(&format!(
+                "/projects/{}?flash={}",
+                slug,
+                url_encode_simple(&msg)
+            ))
+            .into_response());
+        }
+    };
+
+    if !project.last_image_digest.is_empty() && remote_fp == project.last_image_digest {
+        let msg = "Already up to date — no newer image pushed to registry.";
+        if headers.contains_key("hx-request") {
+            return Ok(render_template(ToastTemplate {
+                message: msg.to_string(),
+                is_error: false,
+            })?
+            .into_response());
+        }
+        return Ok(Redirect::to(&format!(
+            "/projects/{}?flash={}",
+            slug,
+            url_encode_simple(msg)
+        ))
+        .into_response());
+    }
+
+    let _ = sqlx::query("UPDATE projects SET last_image_digest = ?1 WHERE id = ?2")
+        .bind(&remote_fp)
+        .bind(project.id)
+        .execute(&state.pool)
+        .await;
+
+    let deploy_id = state
+        .deploy
+        .trigger_deploy(project, "latest".to_string(), "manual")
+        .await?;
+
+    if headers.contains_key("hx-request") {
+        let html = render_template(ToastTemplate {
+            message: format!("New image found — deployment #{} started", deploy_id),
+            is_error: false,
+        })?;
+        Ok(html.into_response())
+    } else {
+        Ok(Redirect::to(&format!(
+            "/projects/{}?deploy_id={}&flash=New+image+found,+deployment+%23{}+started",
             slug, deploy_id, deploy_id
         ))
         .into_response())
@@ -825,7 +952,7 @@ pub async fn delete_project(
 async fn fetch_project_by_slug(state: &AppState, slug: &str) -> AppResult<Project> {
     validate_slug(slug)?;
     sqlx::query_as::<_, Project>(
-        "SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, memory_limit_mb, cpu_limit, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at FROM projects WHERE slug = ?1",
+        "SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs, last_image_digest, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at FROM projects WHERE slug = ?1",
     )
     .bind(slug)
     .fetch_optional(&state.pool)

@@ -12,6 +12,9 @@ pub struct Project {
     pub custom_compose_yaml: String,
     pub memory_limit_mb: Option<i64>,
     pub cpu_limit: String,
+    pub auto_deploy: i64,
+    pub auto_deploy_interval_secs: i64,
+    pub last_image_digest: String,
     pub webhook_secret_hash: String,
     pub webhook_token_encrypted: Vec<u8>,
     pub created_at: String,
@@ -188,6 +191,7 @@ pub fn format_deploy_status(status: &str) -> (&'static str, &'static str) {
 pub fn format_trigger_source(source: &str) -> &'static str {
     match source {
         "webhook" => "GitHub Webhook",
+        "auto_poll" => "Auto-Deploy (Image Poll)",
         "manual" => "Manual Deploy",
         _ => "Manual Deploy",
     }

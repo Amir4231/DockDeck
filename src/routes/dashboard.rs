@@ -131,7 +131,7 @@ async fn build_project_cards(
     base_domain: &str,
 ) -> AppResult<(bool, Vec<ProjectCardView>)> {
     let projects = sqlx::query_as::<_, Project>(
-        "SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, memory_limit_mb, cpu_limit, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at FROM projects ORDER BY id DESC",
+        "SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs, last_image_digest, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at FROM projects ORDER BY id DESC",
     )
     .fetch_all(&state.pool)
     .await?;

@@ -47,7 +47,7 @@ pub async fn webhook_deploy(
     validate_slug(&slug)?;
 
     let project = sqlx::query_as::<_, Project>(
-        "SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, memory_limit_mb, cpu_limit, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at FROM projects WHERE slug = ?1",
+        "SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs, last_image_digest, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at FROM projects WHERE slug = ?1",
     )
     .bind(&slug)
     .fetch_optional(&state.pool)

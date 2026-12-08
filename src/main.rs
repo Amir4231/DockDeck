@@ -35,6 +35,14 @@ async fn main() -> anyhow::Result<()> {
         state.docker.clone(),
     );
 
+    // Spawn zero-secrets pull-based auto-deploy watcher
+    services::auto_deploy::spawn_auto_deploy_watcher(
+        state.pool.clone(),
+        state.crypto.clone(),
+        state.docker.clone(),
+        state.deploy.clone(),
+    );
+
     let app = routes::build_router(state);
 
     let listener = TcpListener::bind(&bind_addr)

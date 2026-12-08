@@ -137,6 +137,17 @@ impl DeployEngine {
 
             let (status, final_logs) = match result {
                 Ok(()) => {
+                    if !project.image_ref.trim().is_empty() {
+                        if let Ok(fp) = engine.docker.remote_manifest_fingerprint(&project.image_ref).await {
+                            let _ = sqlx::query(
+                                "UPDATE projects SET last_image_digest = ?1 WHERE id = ?2",
+                            )
+                            .bind(&fp)
+                            .bind(project.id)
+                            .execute(&engine.pool)
+                            .await;
+                        }
+                    }
                     record_activity(
                         &engine.pool,
                         &project.slug,

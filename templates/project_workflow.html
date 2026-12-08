@@ -50,20 +50,27 @@
   </div>
 </div>
 
-<!-- Stack Preset Selector -->
-<div class="mt-4 surface-card p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+<!-- Stack Preset & Trigger Mode Selector -->
+<div class="mt-4 surface-card p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
   <div>
-    <div class="text-sm font-semibold text-zinc-900">Stack Preset</div>
+    <div class="text-sm font-semibold text-zinc-900">Workflow Mode &amp; Stack Preset</div>
     <p class="text-xs text-zinc-500">
-      {% if build_arg_count > 0 %}
-      Automatically includes <span class="font-mono font-semibold text-zinc-800">{{ build_arg_count }}</span> build argument{% if build_arg_count > 1 %}s{% endif %} from Env Vars.
+      {% if trigger_mode == "poll" %}
+      <strong>Zero-Secrets Mode:</strong> Uses GitHub's built-in <span class="font-mono">GITHUB_TOKEN</span> only. DockDeck auto-polls for new images.
       {% else %}
-      Mark any variable as a build arg on the Env Vars tab to inject it into <span class="font-mono">build-args</span>.
+      <strong>Instant Webhook Mode:</strong> Connects via Tailscale and triggers DockDeck immediately after push.
+      {% endif %}
+      {% if build_arg_count > 0 %}
+      Includes <span class="font-mono font-semibold text-zinc-800">{{ build_arg_count }}</span> build arg{% if build_arg_count > 1 %}s{% endif %}.
       {% endif %}
     </p>
   </div>
-  <form method="GET" action="/projects/{{ project.slug }}/workflow" class="w-full sm:w-64">
-    <select name="preset" onchange="this.form.submit()" aria-label="Select stack preset" class="w-full">
+  <form method="GET" action="/projects/{{ project.slug }}/workflow" class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:items-center">
+    <select name="mode" onchange="this.form.submit()" aria-label="Select trigger mode" class="w-full lg:w-56">
+      <option value="poll" {% if trigger_mode == "poll" %}selected{% endif %}>Zero-Secrets (Auto-Poll)</option>
+      <option value="webhook" {% if trigger_mode == "webhook" %}selected{% endif %}>Instant Tailscale Webhook</option>
+    </select>
+    <select name="preset" onchange="this.form.submit()" aria-label="Select stack preset" class="w-full lg:w-56">
       <option value="generic" {% if preset == "generic" %}selected{% endif %}>Generic Dockerfile</option>
       <option value="laravel" {% if preset == "laravel" %}selected{% endif %}>Laravel + Vite / Reverb</option>
       <option value="rust" {% if preset == "rust" %}selected{% endif %}>Rust Binary</option>
@@ -90,6 +97,12 @@
   <div class="space-y-5 lg:col-span-5">
     <section class="surface-card p-5 space-y-3.5">
       <h2 class="text-base font-semibold text-zinc-900">GitHub Secrets &amp; Variables Checklist</h2>
+      {% if checklist.is_empty() %}
+      <div class="rounded-[3px] border border-emerald-300 border-l-[3px] border-l-emerald-600 bg-emerald-50 p-3.5 text-xs text-emerald-900 space-y-1">
+        <div class="font-semibold">Zero Repository Secrets Required</div>
+        <p>This workflow uses GitHub's built-in <span class="font-mono">GITHUB_TOKEN</span> automatically. Make sure <strong>Auto-Deploy on New Image</strong> is enabled on the <a href="/projects/{{ project.slug }}" class="underline font-semibold">Overview tab</a>.</p>
+      </div>
+      {% else %}
       <p class="text-xs text-zinc-500">Add these under your repository's <strong>Settings → Secrets and variables → Actions</strong>.</p>
 
       <div class="space-y-2.5">
@@ -107,6 +120,7 @@
         </div>
         {% endfor %}
       </div>
+      {% endif %}
     </section>
 
     <section class="surface-card p-5 space-y-3">

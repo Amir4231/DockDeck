@@ -10,6 +10,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::models::ContainerHealth;
+use crate::services::auto_deploy::normalize_tagged_image;
 use crate::services::telemetry::ContainerComputeStat;
 
 #[derive(Debug, Clone)]
@@ -265,6 +266,30 @@ impl DockerService {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ))
+    }
+
+    /// Fetches the remote registry manifest for `image_ref` (defaulting to `:latest`)
+    /// and returns a deterministic SHA-256 hex fingerprint of the manifest without pulling layers.
+    pub async fn remote_manifest_fingerprint(&self, image_ref: &str) -> Result<String> {
+        use sha2::{Digest, Sha256};
+
+        let target = normalize_tagged_image(image_ref);
+        let output = Command::new("docker")
+            .args(["manifest", "inspect", &target])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .with_context(|| format!("Failed to execute `docker manifest inspect {}`", target))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            bail!("manifest inspect failed for {}: {}", target, err.trim());
+        }
+
+        let mut hasher = Sha256::new();
+        hasher.update(&output.stdout);
+        Ok(hex::encode(hasher.finalize()))
     }
 
     /// Collects one-shot CPU % and Memory usage for all running Docker containers.

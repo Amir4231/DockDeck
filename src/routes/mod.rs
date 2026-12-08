@@ -49,6 +49,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{slug}/logs", get(projects::logs_page))
         // Project container & deploy actions
         .route("/projects/{slug}/deploy", post(projects::deploy_now))
+        .route("/projects/{slug}/check-update", post(projects::check_update))
         .route("/projects/{slug}/start", post(projects::start_stack))
         .route("/projects/{slug}/stop", post(projects::stop_stack))
         .route("/projects/{slug}/restart", post(projects::restart_stack))

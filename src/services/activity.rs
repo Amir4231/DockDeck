@@ -78,6 +78,7 @@ pub fn to_activity_view(row: ActivityRow) -> ActivityView {
 
     let actor_label = match row.actor.as_str() {
         "webhook" => "GitHub Webhook",
+        "auto_poll" => "Auto-Deploy Poller",
         "system" => "System",
         _ => "Control Panel",
     }
