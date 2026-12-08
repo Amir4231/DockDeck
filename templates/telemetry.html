@@ -23,7 +23,7 @@
 
 <div id="telemetry-full-container"
      hx-get="/partials/telemetry-full?window={{ window }}"
-     hx-trigger="every 3s"
+     hx-trigger="every 3s [document.visibilityState === 'visible']"
      hx-swap="innerHTML"
      class="mt-5">
   {% include "partials/telemetry_full.html" %}

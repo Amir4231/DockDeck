@@ -76,7 +76,7 @@ async fn serve_static(Path(path): Path<String>) -> Response {
         Some(content) => {
             let mime = mime_guess::from_path(&path).first_or_octet_stream();
             (
-                [(header::CONTENT_TYPE, mime.as_ref()), (header::CACHE_CONTROL, "public, max-age=3600")],
+                [(header::CONTENT_TYPE, mime.as_ref()), (header::CACHE_CONTROL, "no-cache")],
                 content.data,
             )
                 .into_response()

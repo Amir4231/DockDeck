@@ -10,147 +10,253 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
-  <link rel="stylesheet" href="/static/app.css" />
+  <link rel="stylesheet" href="/static/app.css?v=6" />
 </head>
 <body class="min-h-screen bg-[#EEF0F4] text-zinc-900">
+  <div id="nav-progress"></div>
 
-  <!-- Mobile backdrop -->
-  <div id="mobile-backdrop" class="fixed inset-0 z-40 bg-black/50 opacity-0 pointer-events-none transition-opacity duration-200 lg:hidden"></div>
-
-  <!-- Sidebar (Desktop fixed + Mobile slide-over drawer) -->
-  <aside id="mobile-drawer" class="brand-rail fixed inset-y-0 left-0 z-50 flex w-64 -translate-x-full flex-col border-r border-zinc-800/90 text-zinc-200 transition-transform duration-200 ease-out lg:translate-x-0">
-    <!-- Brand Header -->
-    <div class="flex h-16 items-center justify-between border-b border-zinc-800/90 px-5">
-      <a href="/" class="flex items-center gap-3 group">
-        <!-- Seamless transparent vector SVG emblem (DockDeck hardware rack blade) -->
-        <svg class="h-7 w-7 shrink-0" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <rect x="2" y="3" width="28" height="7" rx="1.5" stroke="#E5E7EB" stroke-width="1.8"/>
-          <rect x="2" y="12.5" width="28" height="7" rx="1.5" stroke="#E5E7EB" stroke-width="1.8"/>
-          <rect x="2" y="22" width="28" height="7" rx="1.5" stroke="#9CA3AF" stroke-width="1.8"/>
-          <circle cx="7" cy="6.5" r="1.75" fill="#D92D20"/>
-          <circle cx="7" cy="16" r="1.5" fill="#10B981"/>
-          <line x1="12" y1="6.5" x2="25" y2="6.5" stroke="#E5E7EB" stroke-width="1.6" stroke-linecap="round"/>
-          <line x1="12" y1="16" x2="22" y2="16" stroke="#9CA3AF" stroke-width="1.6" stroke-linecap="round"/>
-          <line x1="7" y1="25.5" x2="19" y2="25.5" stroke="#6B7280" stroke-width="1.6" stroke-linecap="round"/>
-        </svg>
-        <div>
-          <div class="text-[15px] font-bold tracking-tight text-white leading-none">DockDeck</div>
-          <div class="mt-1 font-mono text-[10px] text-zinc-400 leading-none">ThinkPad L490 · Debian 13</div>
-        </div>
-      </a>
-      <button id="mobile-menu-close" type="button" class="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white lg:hidden" aria-label="Close navigation">
-        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
-
-    <!-- Navigation -->
-    <nav id="sidebar-nav" class="relative flex-1 overflow-y-auto no-scrollbar px-3 py-4">
-      <div id="sidebar-indicator" class="sidebar-indicator"></div>
-
-      <div class="space-y-1">
-        <a href="/"
-           data-nav-active="{% if active_nav == "dashboard" %}true{% else %}false{% endif %}"
-           class="relative z-10 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-all {% if active_nav == "dashboard" %}text-white pl-3.5{% else %}text-zinc-400 hover:text-zinc-100{% endif %}">
-          <svg class="h-4 w-4 shrink-0 {% if active_nav == "dashboard" %}text-[#D92D20]{% else %}text-zinc-500{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          <span>Overview</span>
-        </a>
-
-        <a href="/projects/new"
-           data-nav-active="{% if active_nav == "new_project" %}true{% else %}false{% endif %}"
-           class="relative z-10 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-all {% if active_nav == "new_project" %}text-white pl-3.5{% else %}text-zinc-400 hover:text-zinc-100{% endif %}">
-          <svg class="h-4 w-4 shrink-0 {% if active_nav == "new_project" %}text-[#D92D20]{% else %}text-zinc-500{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>New Project</span>
-        </a>
-
-        <a href="/telemetry"
-           data-nav-active="{% if active_nav == "telemetry" %}true{% else %}false{% endif %}"
-           class="relative z-10 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-all {% if active_nav == "telemetry" %}text-white pl-3.5{% else %}text-zinc-400 hover:text-zinc-100{% endif %}">
-          <svg class="h-4 w-4 shrink-0 {% if active_nav == "telemetry" %}text-[#D92D20]{% else %}text-zinc-500{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          <span>Node Telemetry</span>
-        </a>
-
-        <a href="/activity"
-           data-nav-active="{% if active_nav == "activity" %}true{% else %}false{% endif %}"
-           class="relative z-10 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-all {% if active_nav == "activity" %}text-white pl-3.5{% else %}text-zinc-400 hover:text-zinc-100{% endif %}">
-          <svg class="h-4 w-4 shrink-0 {% if active_nav == "activity" %}text-[#D92D20]{% else %}text-zinc-500{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-          <span>Activity Log</span>
-        </a>
-
-        <a href="/settings"
-           data-nav-active="{% if active_nav == "settings" %}true{% else %}false{% endif %}"
-           class="relative z-10 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-all {% if active_nav == "settings" %}text-white pl-3.5{% else %}text-zinc-400 hover:text-zinc-100{% endif %}">
-          <svg class="h-4 w-4 shrink-0 {% if active_nav == "settings" %}text-[#D92D20]{% else %}text-zinc-500{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>Domain & Registry</span>
-        </a>
-      </div>
-
-      {% if !sidebar_projects.is_empty() %}
-      <div class="mt-6 border-t border-zinc-800/80 pt-4">
-        <div class="px-3 pb-2 text-[11px] font-medium text-zinc-500">Applications</div>
-        <div class="space-y-0.5">
-          {% for sp in sidebar_projects %}
-          {% let nav_key = format!("project:{}", sp.slug) %}
-          <a href="/projects/{{ sp.slug }}"
-             data-nav-active="{% if active_nav == nav_key %}true{% else %}false{% endif %}"
-             class="relative z-10 flex items-center justify-between rounded-lg px-3 py-1.5 text-sm transition-all {% if active_nav == nav_key %}text-white font-medium pl-3.5{% else %}text-zinc-400 hover:text-zinc-100{% endif %}">
-            <span class="truncate">{{ sp.name }}</span>
-            <span class="ml-2 font-mono text-[10px] text-zinc-500 shrink-0">{{ sp.slug }}</span>
-          </a>
-          {% endfor %}
-        </div>
-      </div>
-      {% endif %}
-    </nav>
-
-    <!-- Sidebar Footer -->
-    <div class="border-t border-zinc-800/90 px-4 py-3 text-xs text-zinc-400">
-      <div class="flex items-center justify-between">
-        <span class="font-mono text-[11px]">Tailscale Private</span>
-        <span class="inline-flex items-center gap-1.5 font-mono text-[11px] {% if telemetry.docker_connected %}text-emerald-400{% else %}text-amber-400{% endif %}">
-          <span class="h-1.5 w-1.5 rounded-full {% if telemetry.docker_connected %}bg-emerald-400{% else %}bg-amber-400{% endif %}"></span>
-          {% if telemetry.docker_connected %}Docker OK{% else %}Docker Offline{% endif %}
-        </span>
-      </div>
-    </div>
-  </aside>
-
-  <!-- Main Workspace Column -->
-  <div class="flex min-h-screen flex-col lg:pl-64">
-    <!-- Top Host Telemetry Bar -->
-    <header class="sticky top-0 z-30 border-b border-zinc-300/80 bg-white/95 backdrop-blur">
-      <div class="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-        <div class="flex items-center gap-2.5">
-          <button id="mobile-menu-open" type="button" class="rounded-md border border-zinc-300 bg-white p-1.5 text-zinc-700 hover:bg-zinc-50 lg:hidden" aria-label="Open navigation">
-            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-          </button>
-          <span class="font-semibold text-sm text-zinc-900 lg:hidden">DockDeck</span>
-          <a href="/telemetry"
-             id="telemetry-bar"
-             hx-get="/partials/telemetry"
-             hx-trigger="every 5s"
-             hx-swap="innerHTML"
-             title="View full node compute telemetry"
-             class="flex items-center rounded-md px-2 py-1 -mx-2 hover:bg-zinc-100 transition-colors">
-            {% include "partials/telemetry.html" %}
+  <div class="min-h-screen flex flex-col md:flex-row">
+    <!-- Desktop Sticky Sidebar Rail (RoleShell flex architecture — never overlaps main content) -->
+    <aside class="hidden md:flex md:w-60 lg:w-64 shrink-0 brand-rail border-r border-white/10 text-zinc-200 flex-col justify-between md:sticky md:top-0 md:h-screen">
+      <div class="flex flex-col min-h-0 flex-1">
+        <!-- Brand Header -->
+        <div class="flex h-16 shrink-0 items-center justify-between gap-2.5 border-b border-white/10 bg-[#0F1218] px-4">
+          <a href="/" class="flex items-center gap-2.5 min-w-0">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/10 border border-white/15 p-1">
+              <svg class="h-5 w-5" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <rect x="2" y="3" width="28" height="7" rx="1.5" stroke="#E5E7EB" stroke-width="1.9"/>
+                <rect x="2" y="12.5" width="28" height="7" rx="1.5" stroke="#E5E7EB" stroke-width="1.9"/>
+                <rect x="2" y="22" width="28" height="7" rx="1.5" stroke="#9CA3AF" stroke-width="1.9"/>
+                <circle cx="7" cy="6.5" r="2" fill="#D92D20"/>
+                <circle cx="7" cy="16" r="1.7" fill="#10B981"/>
+                <line x1="12" y1="6.5" x2="25" y2="6.5" stroke="#E5E7EB" stroke-width="1.7" stroke-linecap="round"/>
+                <line x1="12" y1="16" x2="22" y2="16" stroke="#9CA3AF" stroke-width="1.7" stroke-linecap="round"/>
+                <line x1="7" y1="25.5" x2="19" y2="25.5" stroke="#6B7280" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <div class="flex flex-col min-w-0">
+              <span class="text-sm font-semibold tracking-tight text-white truncate leading-tight">DockDeck</span>
+              <span class="text-[10px] font-mono tracking-wide text-zinc-400 truncate">Homelab Panel</span>
+            </div>
           </a>
         </div>
 
-        <span class="hidden lg:inline-flex items-center gap-2 font-mono text-[11px] text-zinc-500">
-          <span>Traefik v3 · proxy</span>
-        </span>
-      </div>
-    </header>
+        <!-- Grouped Navigation with Floating Gliding Pill -->
+        <nav id="sidebar-nav" class="relative flex-1 overflow-y-auto no-scrollbar p-3 flex flex-col gap-4">
+          <div id="sidebar-indicator" class="sidebar-indicator" aria-hidden="true">
+            <span class="sidebar-indicator-bar"></span>
+          </div>
 
-    <!-- Page Content -->
-    <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:py-7">
-      {% block content %}{% endblock %}
-    </main>
+          <div class="flex flex-col gap-0.5">
+            <span class="px-2.5 pb-1 text-[10px] font-mono tracking-wider text-zinc-400/75">WORKSPACE</span>
+            <a href="/"
+               data-nav-active="{% if active_nav == "dashboard" %}true{% else %}false{% endif %}"
+               class="relative z-10 px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors duration-150 {% if active_nav == "dashboard" %}text-white font-medium{% else %}text-zinc-300/85 hover:bg-white/[0.08] hover:text-white{% endif %}">
+              <span class="flex items-center gap-2.5 min-w-0 transition-[padding] duration-200 {% if active_nav == "dashboard" %}pl-3{% endif %}">
+                <svg class="h-4 w-4 shrink-0 {% if active_nav == "dashboard" %}text-[#D92D20]{% else %}text-zinc-400{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                <span class="truncate">Overview</span>
+              </span>
+              {% if !sidebar_projects.is_empty() %}
+              <span class="px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums border shrink-0 bg-white/10 text-zinc-200 border-white/15">{{ sidebar_projects.len() }}</span>
+              {% endif %}
+            </a>
+            <a href="/projects/new"
+               data-nav-active="{% if active_nav == "new_project" %}true{% else %}false{% endif %}"
+               class="relative z-10 px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors duration-150 {% if active_nav == "new_project" %}text-white font-medium{% else %}text-zinc-300/85 hover:bg-white/[0.08] hover:text-white{% endif %}">
+              <span class="flex items-center gap-2.5 min-w-0 transition-[padding] duration-200 {% if active_nav == "new_project" %}pl-3{% endif %}">
+                <svg class="h-4 w-4 shrink-0 {% if active_nav == "new_project" %}text-[#D92D20]{% else %}text-zinc-400{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span class="truncate">New Project</span>
+              </span>
+            </a>
+          </div>
+
+          <div class="flex flex-col gap-0.5">
+            <span class="px-2.5 pb-1 text-[10px] font-mono tracking-wider text-zinc-400/75">INFRASTRUCTURE</span>
+            <a href="/telemetry"
+               data-nav-active="{% if active_nav == "telemetry" %}true{% else %}false{% endif %}"
+               class="relative z-10 px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors duration-150 {% if active_nav == "telemetry" %}text-white font-medium{% else %}text-zinc-300/85 hover:bg-white/[0.08] hover:text-white{% endif %}">
+              <span class="flex items-center gap-2.5 min-w-0 transition-[padding] duration-200 {% if active_nav == "telemetry" %}pl-3{% endif %}">
+                <svg class="h-4 w-4 shrink-0 {% if active_nav == "telemetry" %}text-[#D92D20]{% else %}text-zinc-400{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                <span class="truncate">Node Telemetry</span>
+              </span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums border shrink-0 {% if telemetry.cpu_percent >= 85.0 %}bg-rose-500/20 text-rose-200 border-rose-400/35{% else %}bg-emerald-500/20 text-emerald-200 border-emerald-400/35{% endif %}">{{ "{:.0}"|format(telemetry.cpu_percent) }}%</span>
+            </a>
+            <a href="/activity"
+               data-nav-active="{% if active_nav == "activity" %}true{% else %}false{% endif %}"
+               class="relative z-10 px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors duration-150 {% if active_nav == "activity" %}text-white font-medium{% else %}text-zinc-300/85 hover:bg-white/[0.08] hover:text-white{% endif %}">
+              <span class="flex items-center gap-2.5 min-w-0 transition-[padding] duration-200 {% if active_nav == "activity" %}pl-3{% endif %}">
+                <svg class="h-4 w-4 shrink-0 {% if active_nav == "activity" %}text-[#D92D20]{% else %}text-zinc-400{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span class="truncate">Activity Log</span>
+              </span>
+            </a>
+            <a href="/settings"
+               data-nav-active="{% if active_nav == "settings" %}true{% else %}false{% endif %}"
+               class="relative z-10 px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors duration-150 {% if active_nav == "settings" %}text-white font-medium{% else %}text-zinc-300/85 hover:bg-white/[0.08] hover:text-white{% endif %}">
+              <span class="flex items-center gap-2.5 min-w-0 transition-[padding] duration-200 {% if active_nav == "settings" %}pl-3{% endif %}">
+                <svg class="h-4 w-4 shrink-0 {% if active_nav == "settings" %}text-[#D92D20]{% else %}text-zinc-400{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span class="truncate">Domain &amp; Registry</span>
+              </span>
+            </a>
+          </div>
+
+          {% if !sidebar_projects.is_empty() %}
+          <div class="flex flex-col gap-0.5">
+            <span class="px-2.5 pb-1 text-[10px] font-mono tracking-wider text-zinc-400/75">APPLICATIONS</span>
+            {% for sp in sidebar_projects %}
+            {% let nav_key = format!("project:{}", sp.slug) %}
+            <a href="/projects/{{ sp.slug }}"
+               data-nav-active="{% if active_nav == nav_key %}true{% else %}false{% endif %}"
+               class="relative z-10 px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors duration-150 {% if active_nav == nav_key %}text-white font-medium{% else %}text-zinc-300/85 hover:bg-white/[0.08] hover:text-white{% endif %}">
+              <span class="flex items-center gap-2 min-w-0 transition-[padding] duration-200 {% if active_nav == nav_key %}pl-3{% endif %}">
+                <span class="h-1.5 w-1.5 rounded-full shrink-0 {% if active_nav == nav_key %}bg-[#D92D20]{% else %}bg-zinc-500{% endif %}"></span>
+                <span class="truncate">{{ sp.name }}</span>
+              </span>
+              <span class="font-mono text-[10px] text-zinc-500 shrink-0">{{ sp.slug }}</span>
+            </a>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </nav>
+      </div>
+
+      <!-- Rich Node Footer -->
+      <div class="shrink-0 border-t border-white/10 bg-[#0F1218] p-3.5 flex flex-col gap-2.5">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-[#D92D20]/20 text-red-200 border-[#D92D20]/40 text-[11px] font-mono font-semibold">L4</span>
+          <div class="flex flex-col min-w-0">
+            <span class="text-xs font-medium text-white truncate">ThinkPad L490</span>
+            <span class="text-[11px] font-mono truncate {% if telemetry.docker_connected %}text-emerald-300/90{% else %}text-amber-300/90{% endif %}">
+              Debian 13 · {% if telemetry.docker_connected %}Docker OK{% else %}Offline{% endif %}
+            </span>
+          </div>
+        </div>
+        <button type="button"
+                onclick="window.dockdeckOpenCmdk && window.dockdeckOpenCmdk()"
+                class="w-full h-9 px-3 rounded-lg bg-white/10 hover:bg-white/15 active:scale-[0.98] text-zinc-100 border border-white/15 text-xs font-medium inline-flex items-center justify-between gap-2 transition-all duration-150">
+          <span class="inline-flex items-center gap-2">
+            <svg class="h-3.5 w-3.5 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span>Quick Command</span>
+          </span>
+          <kbd class="rounded border border-white/15 bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">Ctrl K</kbd>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Mobile Sliding Drawer (strictly md:hidden, isolated from desktop layout) -->
+    <div id="mobile-drawer-root" class="fixed inset-0 z-50 md:hidden flex opacity-0 pointer-events-none transition-opacity duration-200 ease-out">
+      <div id="mobile-backdrop" class="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"></div>
+      <aside id="mobile-drawer" class="relative z-10 w-72 max-w-[82vw] brand-rail border-r border-white/10 text-zinc-200 h-full shadow-xl flex flex-col justify-between -translate-x-full transition-transform duration-250 ease-out">
+        <div class="flex flex-col min-h-0 flex-1">
+          <div class="flex h-16 shrink-0 items-center justify-between gap-2.5 border-b border-white/10 bg-[#0F1218] px-4">
+            <a href="/" class="flex items-center gap-2.5 min-w-0">
+              <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/10 border border-white/15 p-1">
+                <svg class="h-5 w-5" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="3" width="28" height="7" rx="1.5" stroke="#E5E7EB" stroke-width="1.9"/><rect x="2" y="12.5" width="28" height="7" rx="1.5" stroke="#E5E7EB" stroke-width="1.9"/><rect x="2" y="22" width="28" height="7" rx="1.5" stroke="#9CA3AF" stroke-width="1.9"/><circle cx="7" cy="6.5" r="2" fill="#D92D20"/><circle cx="7" cy="16" r="1.7" fill="#10B981"/></svg>
+              </span>
+              <div class="flex flex-col min-w-0">
+                <span class="text-sm font-semibold text-white truncate">DockDeck</span>
+                <span class="text-[10px] font-mono text-zinc-400 truncate">Homelab Panel</span>
+              </div>
+            </a>
+            <button id="mobile-menu-close" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 border border-white/20 text-white hover:bg-white/20" aria-label="Close navigation">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+
+          <nav class="flex-1 overflow-y-auto no-scrollbar p-3 flex flex-col gap-4">
+            <div class="flex flex-col gap-0.5">
+              <span class="px-2.5 pb-1 text-[10px] font-mono tracking-wider text-zinc-400/75">WORKSPACE</span>
+              <a href="/" class="px-3 py-2 rounded-lg text-sm flex items-center justify-between {% if active_nav == "dashboard" %}bg-white/15 text-white font-medium border-l-[3px] border-l-[#D92D20]{% else %}text-zinc-300 hover:bg-white/10{% endif %}">
+                <span>Overview</span>
+                {% if !sidebar_projects.is_empty() %}<span class="font-mono text-xs text-zinc-300">{{ sidebar_projects.len() }}</span>{% endif %}
+              </a>
+              <a href="/projects/new" class="px-3 py-2 rounded-lg text-sm {% if active_nav == "new_project" %}bg-white/15 text-white font-medium border-l-[3px] border-l-[#D92D20]{% else %}text-zinc-300 hover:bg-white/10{% endif %}">New Project</a>
+            </div>
+            <div class="flex flex-col gap-0.5">
+              <span class="px-2.5 pb-1 text-[10px] font-mono tracking-wider text-zinc-400/75">INFRASTRUCTURE</span>
+              <a href="/telemetry" class="px-3 py-2 rounded-lg text-sm flex items-center justify-between {% if active_nav == "telemetry" %}bg-white/15 text-white font-medium border-l-[3px] border-l-[#D92D20]{% else %}text-zinc-300 hover:bg-white/10{% endif %}">
+                <span>Node Telemetry</span>
+                <span class="font-mono text-xs text-emerald-300">{{ "{:.0}"|format(telemetry.cpu_percent) }}%</span>
+              </a>
+              <a href="/activity" class="px-3 py-2 rounded-lg text-sm {% if active_nav == "activity" %}bg-white/15 text-white font-medium border-l-[3px] border-l-[#D92D20]{% else %}text-zinc-300 hover:bg-white/10{% endif %}">Activity Log</a>
+              <a href="/settings" class="px-3 py-2 rounded-lg text-sm {% if active_nav == "settings" %}bg-white/15 text-white font-medium border-l-[3px] border-l-[#D92D20]{% else %}text-zinc-300 hover:bg-white/10{% endif %}">Domain &amp; Registry</a>
+            </div>
+            {% if !sidebar_projects.is_empty() %}
+            <div class="flex flex-col gap-0.5">
+              <span class="px-2.5 pb-1 text-[10px] font-mono tracking-wider text-zinc-400/75">APPLICATIONS</span>
+              {% for sp in sidebar_projects %}
+              {% let nav_key = format!("project:{}", sp.slug) %}
+              <a href="/projects/{{ sp.slug }}" class="px-3 py-2 rounded-lg text-sm flex items-center justify-between {% if active_nav == nav_key %}bg-white/15 text-white font-medium border-l-[3px] border-l-[#D92D20]{% else %}text-zinc-300 hover:bg-white/10{% endif %}">
+                <span class="truncate">{{ sp.name }}</span>
+                <span class="font-mono text-[10px] text-zinc-400">{{ sp.slug }}</span>
+              </a>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </nav>
+        </div>
+
+        <div class="shrink-0 border-t border-white/10 bg-[#0F1218] p-3.5">
+          <div class="flex items-center gap-2.5">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-[#D92D20]/20 text-red-200 border-[#D92D20]/40 text-[11px] font-mono font-semibold">L4</span>
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-white truncate">ThinkPad L490</div>
+              <div class="text-[11px] font-mono text-zinc-400 truncate">Debian 13 · {% if telemetry.docker_connected %}Docker OK{% else %}Offline{% endif %}</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Main Workspace Column -->
+    <div class="flex-1 min-w-0 flex flex-col overflow-x-hidden">
+      <!-- Top Header -->
+      <header class="sticky top-0 z-30 border-t-[3px] border-t-[#14171D] md:border-t-0 border-b border-zinc-300/80 bg-white/95 backdrop-blur">
+        <div class="mx-auto flex max-w-[1360px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <button id="mobile-menu-open" type="button" class="md:hidden w-9 h-9 rounded-lg bg-[#14171D] hover:bg-[#222732] border border-[#14171D] flex items-center justify-center text-white active:scale-95 transition-all shrink-0" aria-label="Open navigation">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+            <a href="/" class="font-bold text-sm tracking-tight text-zinc-900 md:hidden">DockDeck</a>
+            <a href="/telemetry"
+               id="telemetry-bar"
+               hx-get="/partials/telemetry"
+               hx-trigger="every 5s [document.visibilityState === 'visible']"
+               hx-swap="innerHTML"
+               title="View full node compute telemetry"
+               class="hidden sm:flex items-center rounded-md px-2 py-1 -mx-2 hover:bg-zinc-100 transition-colors">
+              {% include "partials/telemetry.html" %}
+            </a>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button"
+                    onclick="window.dockdeckOpenCmdk && window.dockdeckOpenCmdk()"
+                    class="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
+                    title="Open quick command palette (Ctrl+K)">
+              <svg class="h-3.5 w-3.5 text-zinc-500 sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span class="hidden sm:inline">Quick Jump</span>
+              <kbd class="hidden sm:inline rounded border border-zinc-300 bg-white px-1 py-0.5 font-mono text-[10px] text-zinc-500">Ctrl K</kbd>
+            </button>
+            <a href="/projects/new" class="btn btn-primary btn-sm sm:hidden">+ New</a>
+            <span class="hidden lg:inline-flex items-center gap-2 font-mono text-[11px] text-zinc-500">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 live-dot"></span>
+              <span>Traefik v3 · proxy</span>
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <!-- Page Content -->
+      <main id="main-content" class="mx-auto w-full min-w-0 max-w-[1360px] flex-1 px-4 py-5 sm:px-6 sm:py-6">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
   </div>
 
   <!-- Toast Host -->
   <div id="toast-host" class="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm"></div>
 
-  <script src="/static/app.js"></script>
-  {% block scripts %}{% endblock %}
+  <script src="/static/app.js?v=6"></script>
+  <div id="page-scripts">{% block scripts %}{% endblock %}</div>
 </body>
 </html>

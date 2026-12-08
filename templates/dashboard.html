@@ -3,83 +3,217 @@
 {% block title %}Overview — DockDeck{% endblock %}
 
 {% block content %}
-<!-- Page Header -->
-<div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-  <div>
-    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">Deployments</h1>
-    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
-      Wildcard ingress active on <span class="font-mono text-zinc-800">*.{{ base_domain }}</span> via Traefik v3 and Cloudflare Tunnel.
-    </p>
+<!-- ThinkPad L490 Matte-Carbon Hardware Command Deck Hero -->
+<section class="command-deck-hero bg-[#14171D] border border-zinc-800 border-t-[3px] border-t-[#D92D20] rounded-xl p-4 sm:p-6 text-zinc-100">
+  <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+    <div class="min-w-0">
+      <div class="flex flex-wrap items-center gap-2">
+        <h1 class="text-lg sm:text-2xl font-bold tracking-tight text-white">Homelab Command Deck</h1>
+        <span class="inline-flex items-center gap-1.5 rounded-[3px] border border-zinc-700 border-l-[3px] {% if telemetry.docker_connected %}border-l-emerald-500 text-emerald-300{% else %}border-l-amber-500 text-amber-300{% endif %} bg-white/5 px-2 py-0.5 font-mono text-[11px] whitespace-nowrap">
+          <span class="h-1.5 w-1.5 rounded-full {% if telemetry.docker_connected %}bg-emerald-400 live-dot{% else %}bg-amber-400{% endif %}"></span>
+          {% if telemetry.docker_connected %}Docker Active{% else %}Docker Offline{% endif %}
+        </span>
+      </div>
+      <p class="mt-1 hidden sm:block text-xs text-zinc-400">
+        Wildcard ingress routing <span class="font-mono text-zinc-200">*.{{ base_domain }}</span> through Traefik v3 &amp; Cloudflare Tunnel.
+      </p>
+    </div>
+
+    <div class="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+      <a href="/telemetry" class="btn btn-sm bg-white/10 text-zinc-100 border border-white/15 hover:bg-white/15 w-full sm:w-auto">Full Telemetry</a>
+      <a href="/projects/new" class="btn btn-danger btn-sm w-full sm:w-auto">+ New Project</a>
+    </div>
   </div>
-  <div class="flex items-center gap-2">
-    <a href="/settings" class="btn btn-secondary w-full sm:w-auto">Domain & Registry</a>
-    <a href="/projects/new" class="btn btn-primary w-full sm:w-auto">New Project</a>
+
+  <!-- 4 Live Hardware & Fleet Gauges (2x2 compact grid on mobile, 4-col on xl) -->
+  <div class="mt-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
+    <!-- CPU Gauge + 1h Sparkline -->
+    <a href="/telemetry" class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 hover:bg-white/[0.08] transition-colors block min-w-0">
+      <div class="flex items-center justify-between gap-1.5">
+        <div class="min-w-0">
+          <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">HOST CPU</div>
+          <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">{{ "{:.1}"|format(telemetry.cpu_percent) }}%</div>
+        </div>
+        {% let cpu_offset = 100.53 - (telemetry.cpu_percent as f64 * 1.0053) %}
+        <svg class="h-9 w-9 sm:h-11 sm:w-11 -rotate-90 shrink-0" viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="16" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.5"/>
+          <circle cx="20" cy="20" r="16" fill="none" stroke="{% if telemetry.cpu_percent >= 85.0 %}#D92D20{% else %}#E5E7EB{% endif %}" stroke-width="3.5" stroke-dasharray="100.53" stroke-dashoffset="{{ "{:.1}"|format(cpu_offset) }}" stroke-linecap="round" class="gauge-ring"/>
+        </svg>
+      </div>
+      {% if cpu_sparkline.sample_count > 1 %}
+      <svg viewBox="0 0 420 96" preserveAspectRatio="none" class="mt-2 h-5 sm:h-6 w-full block opacity-90">
+        <polyline points="{{ cpu_sparkline.polyline_points }}" fill="none" stroke="#D92D20" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+      </svg>
+      {% else %}
+      <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-sm bg-white/10">
+        <div class="meter-fill h-full bg-[#D92D20]" style="width: {{ "{:.0}"|format(telemetry.cpu_percent) }}%"></div>
+      </div>
+      {% endif %}
+    </a>
+
+    <!-- Memory Gauge -->
+    <a href="/telemetry" class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 hover:bg-white/[0.08] transition-colors block min-w-0">
+      <div class="flex items-center justify-between gap-1.5">
+        <div class="min-w-0">
+          <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">MEMORY</div>
+          <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">{{ telemetry.ram_percent }}%</div>
+        </div>
+        {% let ram_offset = 100.53 - (telemetry.ram_percent as f64 * 1.0053) %}
+        <svg class="h-9 w-9 sm:h-11 sm:w-11 -rotate-90 shrink-0" viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="16" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.5"/>
+          <circle cx="20" cy="20" r="16" fill="none" stroke="{% if telemetry.ram_percent >= 85 %}#D92D20{% else %}#10B981{% endif %}" stroke-width="3.5" stroke-dasharray="100.53" stroke-dashoffset="{{ "{:.1}"|format(ram_offset) }}" stroke-linecap="round" class="gauge-ring"/>
+        </svg>
+      </div>
+      <div class="mt-2 font-mono text-[10px] sm:text-[11px] text-zinc-400 tabular-nums truncate">{{ "{:.1}"|format(telemetry.ram_used_gb) }} / {{ "{:.1}"|format(telemetry.ram_total_gb) }} GB</div>
+    </a>
+
+    <!-- Primary Disk -->
+    <a href="/telemetry" class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 hover:bg-white/[0.08] transition-colors block min-w-0">
+      <div class="flex items-baseline justify-between gap-1">
+        <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">DISK FREE</div>
+        <span class="font-mono text-[10px] sm:text-xs font-semibold tabular-nums {% if telemetry.disk_used_percent >= 85 %}text-red-400{% else %}text-amber-300{% endif %}">{{ telemetry.disk_used_percent }}%</span>
+      </div>
+      <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">{{ "{:.1}"|format(telemetry.disk_free_gb) }} <span class="text-xs font-normal text-zinc-400">GB</span></div>
+      <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-sm bg-white/10">
+        <div class="meter-fill h-full {% if telemetry.disk_used_percent >= 90 %}bg-[#D92D20]{% else %}bg-amber-400{% endif %}" style="width: {{ telemetry.disk_used_percent }}%"></div>
+      </div>
+    </a>
+
+    <!-- Fleet & Battery Status -->
+    <div class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 flex flex-col justify-between min-w-0">
+      <div class="flex items-start justify-between gap-1.5">
+        <div class="min-w-0">
+          <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">STACKS</div>
+          <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">
+            {{ running_projects }}<span class="text-xs sm:text-sm font-normal text-zinc-400"> / {{ total_projects }}</span>
+          </div>
+        </div>
+        {% if let Some(bat) = telemetry.battery_percent %}
+        <span class="rounded-[3px] border border-zinc-700 border-l-[3px] {% if *bat <= 20 %}border-l-red-500 text-red-300{% else %}border-l-emerald-500 text-emerald-300{% endif %} bg-white/5 px-1.5 py-0.5 font-mono text-[10px] tabular-nums shrink-0">
+          {{ bat }}%
+        </span>
+        {% endif %}
+      </div>
+      <div class="mt-2 flex items-center justify-between font-mono text-[10px] sm:text-[11px]">
+        <span class="{% if degraded_or_failed > 0 %}text-red-400 font-semibold{% else %}text-emerald-400{% endif %} tabular-nums truncate">
+          {% if degraded_or_failed > 0 %}{{ degraded_or_failed }} alert{% else %}Nominal{% endif %}
+        </span>
+        <span class="hidden sm:inline text-zinc-500">/srv/apps/*</span>
+      </div>
+    </div>
   </div>
+</section>
+
+<!-- Active Node Alerts (only rendered when triggered) -->
+{% if !alerts.is_empty() %}
+<div class="mt-4 space-y-2">
+  {% for a in alerts %}
+  <div class="surface-card border-l-[3px] {% if a.severity_label == "Critical" %}border-l-[#D92D20] bg-red-50/70{% else %}border-l-amber-600 bg-amber-50/70{% endif %} px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="ledger-tag {{ a.severity_class }}">{{ a.severity_label }}</span>
+      <span class="text-xs font-semibold text-zinc-900">{{ a.title }}</span>
+      <span class="text-xs text-zinc-600">— {{ a.detail }}</span>
+    </div>
+    <a href="/telemetry" class="font-mono text-xs font-semibold text-zinc-800 hover:text-[#D92D20] shrink-0">Inspect →</a>
+  </div>
+  {% endfor %}
 </div>
+{% endif %}
 
-<!-- KPI Strip (3-tier elevated cards with crisp 3px top accent rules) -->
-<div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
-  <div class="surface-card border-t-[3px] border-t-[#14171D] p-4">
-    <div class="text-xs font-medium text-zinc-500">Total Projects</div>
-    <div class="mt-1.5 flex items-baseline justify-between">
-      <span class="font-mono text-2xl font-bold text-zinc-900 tabular-nums">{{ total_projects }}</span>
-      <span class="font-mono text-xs text-zinc-500">/srv/apps/*</span>
+<!-- Main Operational Split Grid: Projects Fleet (9 cols) + Live Activity Rail (3 cols) -->
+<div class="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-12">
+  <div class="xl:col-span-9 space-y-4">
+    <!-- Working Search, Status Filter & Natural Sort Bar -->
+    <form id="dashboard-filters"
+          hx-get="/partials/projects"
+          hx-target="#projects-container"
+          hx-trigger="submit, change from:select, keyup changed delay:220ms from:#search-input"
+          class="surface-card p-3.5">
+      <div class="flex flex-col gap-2.5 md:flex-row md:items-center">
+        <div class="relative w-full md:flex-1">
+          <input id="search-input"
+                 type="search"
+                 name="q"
+                 value="{{ filter_q }}"
+                 placeholder="Filter by name, slug, or subdomain..."
+                 class="field-input w-full pl-9" />
+          <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 md:flex md:w-auto">
+          <select name="status" aria-label="Filter by container status" class="w-full md:w-40">
+            <option value="all" {% if filter_status == "all" %}selected{% endif %}>All statuses</option>
+            <option value="running" {% if filter_status == "running" %}selected{% endif %}>Running</option>
+            <option value="degraded" {% if filter_status == "degraded" %}selected{% endif %}>Degraded</option>
+            <option value="stopped" {% if filter_status == "stopped" %}selected{% endif %}>Stopped</option>
+            <option value="not_deployed" {% if filter_status == "not_deployed" %}selected{% endif %}>Not deployed</option>
+          </select>
+
+          <select name="sort" aria-label="Sort projects" class="w-full md:w-40">
+            <option value="name_asc" {% if filter_sort == "name_asc" %}selected{% endif %}>Name (A–Z)</option>
+            <option value="name_desc" {% if filter_sort == "name_desc" %}selected{% endif %}>Name (Z–A)</option>
+            <option value="status" {% if filter_sort == "status" %}selected{% endif %}>Status</option>
+            <option value="recent" {% if filter_sort == "recent" %}selected{% endif %}>Latest deploy</option>
+          </select>
+        </div>
+      </div>
+    </form>
+
+    <!-- Projects Table / Mobile Feed (auto-refreshes every 10s only when tab is visible) -->
+    <div id="projects-container"
+         hx-get="/partials/projects"
+         hx-include="#dashboard-filters"
+         hx-trigger="every 10s [document.visibilityState === 'visible']"
+         hx-swap="innerHTML">
+      {% include "partials/project_rows.html" %}
     </div>
   </div>
-  <div class="surface-card border-t-[3px] border-t-emerald-600 p-4">
-    <div class="text-xs font-medium text-zinc-500">Healthy Stacks</div>
-    <div class="mt-1.5 flex items-baseline justify-between">
-      <span class="font-mono text-2xl font-bold text-zinc-900 tabular-nums">{{ running_projects }}</span>
-      <span class="font-mono text-xs text-emerald-700 tabular-nums">{{ running_projects }} / {{ total_projects }}</span>
-    </div>
-  </div>
-  <div class="surface-card border-t-[3px] border-t-[#D92D20] p-4">
-    <div class="text-xs font-medium text-zinc-500">Needs Attention</div>
-    <div class="mt-1.5 flex items-baseline justify-between">
-      <span class="font-mono text-2xl font-bold text-zinc-900 tabular-nums">{{ degraded_or_failed }}</span>
-      <span class="font-mono text-xs text-zinc-500">Degraded / Failed</span>
-    </div>
-  </div>
-</div>
 
-<!-- Working Search, Status Filter & Natural Sort Bar -->
-<form id="dashboard-filters"
-      hx-get="/partials/projects"
-      hx-target="#projects-container"
-      hx-trigger="submit, change from:select, keyup changed delay:220ms from:#search-input"
-      class="mt-5 surface-card p-3.5">
-  <div class="flex flex-col gap-2.5 md:flex-row md:items-center">
-    <div class="relative w-full md:flex-1">
-      <input id="search-input"
-             type="search"
-             name="q"
-             value="{{ filter_q }}"
-             placeholder="Filter by name, slug, or subdomain..."
-             class="field-input w-full pl-9" />
-      <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-    </div>
+  <!-- Right Operational Rail: Recent Activity & Node Quick Links -->
+  <aside class="xl:col-span-3 space-y-4">
+    <section class="surface-card overflow-hidden">
+      <div class="border-b border-zinc-200/80 px-4 py-3 flex items-center justify-between">
+        <h2 class="text-sm font-semibold text-zinc-900">Recent Activity</h2>
+        <a href="/activity" class="font-mono text-[11px] font-semibold text-zinc-500 hover:text-[#D92D20]">View all</a>
+      </div>
 
-    <div class="grid grid-cols-2 gap-2 md:flex md:w-auto">
-      <select name="status" aria-label="Filter by container status" class="w-full md:w-44">
-        <option value="all" {% if filter_status == "all" %}selected{% endif %}>All statuses</option>
-        <option value="running" {% if filter_status == "running" %}selected{% endif %}>Running</option>
-        <option value="degraded" {% if filter_status == "degraded" %}selected{% endif %}>Degraded</option>
-        <option value="stopped" {% if filter_status == "stopped" %}selected{% endif %}>Stopped</option>
-        <option value="not_deployed" {% if filter_status == "not_deployed" %}selected{% endif %}>Not deployed</option>
-      </select>
+      {% if recent_events.is_empty() %}
+      <div class="p-4 text-xs text-zinc-500">
+        Activity events will appear here as you create projects, deploy images, or update settings.
+      </div>
+      {% else %}
+      <div class="divide-y divide-zinc-200/80">
+        {% for ev in recent_events %}
+        <div class="px-4 py-2.5 space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="ledger-tag {{ ev.status_class }}">{{ ev.action_label }}</span>
+            <span class="font-mono text-[10px] text-zinc-400 tabular-nums shrink-0">{{ ev.created_at }}</span>
+          </div>
+          <p class="text-xs text-zinc-700 leading-snug">{{ ev.summary }}</p>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
 
-      <select name="sort" aria-label="Sort projects" class="w-full md:w-44">
-        <option value="name_asc" {% if filter_sort == "name_asc" %}selected{% endif %}>Name (A–Z)</option>
-        <option value="name_desc" {% if filter_sort == "name_desc" %}selected{% endif %}>Name (Z–A)</option>
-        <option value="status" {% if filter_sort == "status" %}selected{% endif %}>Container status</option>
-        <option value="recent" {% if filter_sort == "recent" %}selected{% endif %}>Latest deploy</option>
-      </select>
-    </div>
-  </div>
-</form>
-
-<!-- Projects Table / Mobile Feed -->
-<div id="projects-container" class="mt-4">
-  {% include "partials/project_rows.html" %}
+    <section class="surface-card p-4 space-y-3">
+      <h2 class="text-sm font-semibold text-zinc-900">Node Stack</h2>
+      <div class="surface-well p-3 space-y-2 font-mono text-xs">
+        <div class="flex items-center justify-between">
+          <span class="text-zinc-500">Ingress</span>
+          <span class="font-semibold text-zinc-900">Cloudflare Tunnel</span>
+        </div>
+        <div class="flex items-center justify-between border-t border-zinc-300/60 pt-2">
+          <span class="text-zinc-500">Proxy</span>
+          <span class="font-semibold text-zinc-900">Traefik v3 · proxy</span>
+        </div>
+        <div class="flex items-center justify-between border-t border-zinc-300/60 pt-2">
+          <span class="text-zinc-500">Domain</span>
+          <span class="font-semibold text-zinc-900">*.{{ base_domain }}</span>
+        </div>
+      </div>
+      <a href="/settings" class="btn btn-secondary btn-sm w-full">Domain &amp; GHCR Settings</a>
+    </section>
+  </aside>
 </div>
 {% endblock %}

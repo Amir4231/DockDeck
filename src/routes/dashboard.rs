@@ -12,6 +12,8 @@ use crate::models::{
     format_timestamp_short, natural_cmp,
 };
 use crate::routes::{load_global_settings, load_sidebar_projects, render_template};
+use crate::services::activity::{ActivityRow, ActivityView, to_activity_view};
+use crate::services::telemetry_history::{NodeAlert, TrendChart, build_trend_charts, evaluate_alerts};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize, Default)]
@@ -35,6 +37,9 @@ struct DashboardTemplate {
     total_projects: usize,
     running_projects: usize,
     degraded_or_failed: usize,
+    cpu_sparkline: TrendChart,
+    alerts: Vec<NodeAlert>,
+    recent_events: Vec<ActivityView>,
     filter_q: String,
     filter_status: String,
     filter_sort: String,
@@ -77,6 +82,16 @@ pub async fn index(
         .count();
 
     let projects = apply_filter_and_sort(all_cards, &filter);
+    let (cpu_sparkline, _) = build_trend_charts(&state.pool, "1h").await;
+    let alerts = evaluate_alerts(&telemetry);
+
+    let recent_rows = sqlx::query_as::<_, ActivityRow>(
+        "SELECT id, project_slug, action, actor, summary, status, created_at FROM activity_logs ORDER BY id DESC LIMIT 6",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let recent_events: Vec<ActivityView> = recent_rows.into_iter().map(to_activity_view).collect();
 
     render_template(DashboardTemplate {
         active_nav: "dashboard".into(),
@@ -87,6 +102,9 @@ pub async fn index(
         total_projects,
         running_projects,
         degraded_or_failed,
+        cpu_sparkline,
+        alerts,
+        recent_events,
         filter_q: filter.q,
         filter_status: if filter.status.is_empty() {
             "all".into()

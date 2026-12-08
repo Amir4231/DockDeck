@@ -209,18 +209,31 @@ select:not([multiple]) {
   display: none;
 }
 
-/* Measured sliding sidebar active indicator */
+/* Measured sliding sidebar active indicator (RoleShell floating pill + inner vertical accent bar) */
 .sidebar-indicator {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 0.75rem;
+  right: 0.75rem;
   top: 0;
   border-radius: 0.5rem;
-  background-color: rgba(255, 255, 255, 0.08);
-  border-left: 3px solid var(--accent-trackpoint);
+  background-color: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  display: flex;
+  align-items: center;
+  padding-left: 0.625rem;
   pointer-events: none;
+  z-index: 0;
   transition: transform 250ms var(--ease-expo), height 250ms var(--ease-expo), opacity 180ms ease;
   opacity: 0;
+}
+
+.sidebar-indicator-bar {
+  width: 0.25rem;
+  height: 1rem;
+  border-radius: 9999px;
+  background-color: var(--accent-trackpoint);
+  flex-shrink: 0;
 }
 
 /* Sliding segmented control */
@@ -306,6 +319,132 @@ select:not([multiple]) {
   font-family: "JetBrains Mono", monospace;
   font-size: 12px;
   line-height: 1.55;
+}
+
+/* Top TrackPoint-crimson navigation progress bar (hx-boost & HTMX requests) */
+#nav-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 2px;
+  width: 0%;
+  background-color: var(--accent-trackpoint);
+  z-index: 100;
+  opacity: 0;
+  pointer-events: none;
+  transition: width 220ms var(--ease-expo), opacity 180ms ease;
+}
+
+#nav-progress.active {
+  opacity: 1;
+  width: 72%;
+}
+
+#nav-progress.done {
+  opacity: 0;
+  width: 100%;
+}
+
+/* Subtle content settle entrance (no bounce, crisp 160ms) */
+@keyframes page-settle {
+  from {
+    opacity: 0.72;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-settle {
+  animation: page-settle 160ms var(--ease-expo);
+}
+
+/* Inline HTMX spinner inside buttons during in-flight requests */
+.btn.htmx-request {
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.btn.htmx-request::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 9999px;
+  animation: dd-spin 650ms linear infinite;
+}
+
+@keyframes dd-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Subtle live pulse dot for active status/telemetry indicators */
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.live-dot {
+  animation: live-pulse 2s ease-in-out infinite;
+}
+
+/* Command Deck Hero (Matte Carbon Industrial Hardware Panel) */
+.command-deck-hero {
+  background-color: #14171d;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1px solid #262b36;
+  border-top: 3px solid var(--accent-trackpoint);
+  border-radius: 0.75rem;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.deck-well {
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.5rem;
+}
+
+.gauge-ring {
+  transition: stroke-dashoffset 450ms var(--ease-expo);
+}
+
+/* Tactile table row hover rail */
+.project-row {
+  position: relative;
+  transition: background-color 140ms ease;
+}
+
+.project-row:hover {
+  background-color: #f8fafc;
+}
+
+/* Command Palette modal */
+.cmdk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background-color: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 1rem 1rem;
+}
+
+.cmdk-panel {
+  width: 100%;
+  max-width: 34rem;
+  background-color: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 0.75rem;
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.24);
+  overflow: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {

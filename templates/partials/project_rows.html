@@ -35,7 +35,7 @@
       </thead>
       <tbody class="divide-y divide-zinc-200/80 text-sm">
         {% for p in projects %}
-        <tr class="hover:bg-zinc-50/70 transition-colors">
+        <tr class="project-row">
           <td class="px-4 py-3.5 align-top">
             <a href="/projects/{{ p.slug }}" class="font-semibold text-zinc-900 hover:text-[#D92D20] transition-colors">
               {{ p.name }}
@@ -49,10 +49,13 @@
           <td class="px-4 py-3.5 align-top">
             {% if let Some(url) = p.primary_url %}
               {% if let Some(host) = p.primary_host %}
-              <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 font-mono text-xs font-medium text-zinc-800 hover:text-[#D92D20]">
-                <span>{{ host }}</span>
-                <svg class="h-3 w-3 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              </a>
+              <div class="flex items-center gap-1.5">
+                <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 font-mono text-xs font-medium text-zinc-800 hover:text-[#D92D20]">
+                  <span>{{ host }}</span>
+                  <svg class="h-3 w-3 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </a>
+                <button type="button" onclick="dockdeckCopy('{{ url }}', this)" class="rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900" title="Copy URL">Copy</button>
+              </div>
               {% endif %}
               {% if p.extra_routes_count > 0 %}
               <div class="mt-0.5 font-mono text-[11px] text-zinc-500">+{{ p.extra_routes_count }} additional route{% if p.extra_routes_count > 1 %}s{% endif %}</div>

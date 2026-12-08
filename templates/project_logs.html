@@ -160,7 +160,9 @@
   }
 
   connect();
-  window.addEventListener("beforeunload", () => { if (es) es.close(); });
+  const cleanup = () => { if (es) { es.close(); es = null; } };
+  window.addEventListener("beforeunload", cleanup);
+  window.addEventListener("dockdeck:beforeNavigate", cleanup, { once: true });
 })();
 </script>
 {% endblock %}
