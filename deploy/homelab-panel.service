@@ -1,0 +1,29 @@
+[Unit]
+Description=DockDeck Homelab Control Panel
+Documentation=https://github.com/Amir4231/DockDeck
+After=network-online.target docker.service tailscaled.service
+Wants=network-online.target docker.service tailscaled.service
+
+[Service]
+Type=simple
+User=amir
+Group=docker
+WorkingDirectory=/srv/dockdeck
+EnvironmentFile=/srv/dockdeck/.env
+ExecStart=/usr/local/bin/dockdeck
+Restart=always
+RestartSec=3
+
+# Hardening compatible with Docker socket & /srv/apps management
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock
+ProtectHome=true
+
+# Resource guardrails for ThinkPad L490
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,153 @@
+{% if projects.is_empty() %}
+<div class="surface-card p-8 text-left">
+  <h3 class="text-base font-semibold text-zinc-900">
+    {% if !filter_q.is_empty() || filter_status != "all" %}
+      No matching applications
+    {% else %}
+      No applications configured yet
+    {% endif %}
+  </h3>
+  <p class="mt-1 max-w-lg text-sm text-zinc-600">
+    {% if !filter_q.is_empty() || filter_status != "all" %}
+      Adjust your search query or status filter to view other projects.
+    {% else %}
+      Add your first container app to generate Traefik v3 routing, encrypted environment variables, and a GitHub Actions deploy workflow.
+    {% endif %}
+  </p>
+  <div class="mt-4">
+    <a href="/projects/new" class="btn btn-primary">New Project</a>
+  </div>
+</div>
+{% else %}
+
+<!-- Desktop Table (hidden on < md) -->
+<div class="hidden md:block surface-card overflow-hidden">
+  <div class="overflow-x-auto">
+    <table class="w-full border-collapse text-left">
+      <thead class="bg-zinc-50/90 border-b border-zinc-200/80 text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+        <tr>
+          <th class="px-4 py-3 font-medium whitespace-nowrap w-[30%]">Application</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap w-[26%]">Public Route</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap">Container</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap">Last Deploy</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-zinc-200/80 text-sm">
+        {% for p in projects %}
+        <tr class="hover:bg-zinc-50/70 transition-colors">
+          <td class="px-4 py-3.5 align-top">
+            <a href="/projects/{{ p.slug }}" class="font-semibold text-zinc-900 hover:text-[#D92D20] transition-colors">
+              {{ p.name }}
+            </a>
+            <div class="mt-0.5 flex items-center gap-2 font-mono text-xs text-zinc-500">
+              <span>/srv/apps/{{ p.slug }}</span>
+              <span class="text-zinc-300">|</span>
+              <span>{{ p.compose_mode_label }}</span>
+            </div>
+          </td>
+          <td class="px-4 py-3.5 align-top">
+            {% if let Some(url) = p.primary_url %}
+              {% if let Some(host) = p.primary_host %}
+              <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 font-mono text-xs font-medium text-zinc-800 hover:text-[#D92D20]">
+                <span>{{ host }}</span>
+                <svg class="h-3 w-3 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              </a>
+              {% endif %}
+              {% if p.extra_routes_count > 0 %}
+              <div class="mt-0.5 font-mono text-[11px] text-zinc-500">+{{ p.extra_routes_count }} additional route{% if p.extra_routes_count > 1 %}s{% endif %}</div>
+              {% endif %}
+            {% else %}
+              <span class="font-mono text-xs text-zinc-400">No route</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3.5 align-top whitespace-nowrap">
+            <span class="ledger-tag {{ p.container_status.css_class() }}">{{ p.container_status.label() }}</span>
+            {% if p.container_count > 0 %}
+            <div class="mt-1 font-mono text-[11px] text-zinc-500 tabular-nums">{{ p.running_count }} / {{ p.container_count }} up</div>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3.5 align-top whitespace-nowrap">
+            <span class="ledger-tag {{ p.last_deploy_status_class }}">{{ p.last_deploy_status_label }}</span>
+            <div class="mt-1 font-mono text-[11px] text-zinc-500 tabular-nums">{{ p.last_deploy_time }}</div>
+          </td>
+          <td class="px-4 py-3.5 align-top whitespace-nowrap text-right">
+            <div class="inline-flex items-center gap-1.5">
+              <button type="button"
+                      hx-post="/projects/{{ p.slug }}/deploy"
+                      hx-target="#toast-host"
+                      hx-swap="beforeend"
+                      class="btn btn-primary btn-sm"
+                      {% if p.is_deploying %}disabled{% endif %}>
+                {% if p.is_deploying %}Deploying...{% else %}Deploy{% endif %}
+              </button>
+              <button type="button"
+                      hx-post="/projects/{{ p.slug }}/restart"
+                      hx-target="#toast-host"
+                      hx-swap="beforeend"
+                      class="btn btn-secondary btn-sm">
+                Restart
+              </button>
+              <a href="/projects/{{ p.slug }}/logs" class="btn btn-secondary btn-sm">Logs</a>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Mobile 3-Tier Stacked Feed (visible on < md) -->
+<div class="block md:hidden divide-y divide-zinc-200/80 bg-white rounded-xl border border-zinc-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+  {% for p in projects %}
+  <div class="p-3.5">
+    <!-- Tier 1: Name + Status -->
+    <div class="flex items-start justify-between gap-2">
+      <a href="/projects/{{ p.slug }}" class="text-sm font-semibold text-zinc-900 leading-snug">
+        {{ p.name }}
+      </a>
+      <span class="ledger-tag {{ p.container_status.css_class() }} shrink-0">{{ p.container_status.label() }}</span>
+    </div>
+
+    <!-- Tier 2: Slug + Route + Timestamp -->
+    <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-zinc-500">
+      <span class="bg-zinc-100 text-zinc-700 px-1.5 py-0.5 rounded text-[11px] whitespace-nowrap">{{ p.slug }}</span>
+      <span class="tabular-nums text-[11px]">{{ p.last_deploy_time }}</span>
+    </div>
+    {% if let Some(url) = p.primary_url %}
+      {% if let Some(host) = p.primary_host %}
+      <div class="mt-1.5">
+        <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="font-mono text-xs text-zinc-800 hover:text-[#D92D20] break-all">
+          https://{{ host }}
+        </a>
+        {% if p.extra_routes_count > 0 %}
+        <span class="ml-1 font-mono text-[11px] text-zinc-500">(+{{ p.extra_routes_count }})</span>
+        {% endif %}
+      </div>
+      {% endif %}
+    {% endif %}
+
+    <!-- Tier 3: Full-width Action Strip -->
+    <div class="mt-2.5 pt-2.5 border-t border-zinc-100 grid grid-cols-3 gap-2">
+      <button type="button"
+              hx-post="/projects/{{ p.slug }}/deploy"
+              hx-target="#toast-host"
+              hx-swap="beforeend"
+              class="btn btn-primary btn-sm w-full"
+              {% if p.is_deploying %}disabled{% endif %}>
+        Deploy
+      </button>
+      <button type="button"
+              hx-post="/projects/{{ p.slug }}/restart"
+              hx-target="#toast-host"
+              hx-swap="beforeend"
+              class="btn btn-secondary btn-sm w-full">
+        Restart
+      </button>
+      <a href="/projects/{{ p.slug }}/logs" class="btn btn-secondary btn-sm w-full">Logs</a>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}

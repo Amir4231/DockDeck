@@ -1,0 +1,76 @@
+mod config;
+mod db;
+mod error;
+mod models;
+mod routes;
+mod services;
+mod state;
+
+use anyhow::Context;
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
+
+use crate::config::AppConfig;
+use crate::state::AppState;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("dockdeck=info,tower_http=info")),
+        )
+        .init();
+
+    let config = AppConfig::from_env()?;
+    let pool = db::init_pool(&config.database_url).await?;
+
+    let bind_addr = config.bind_addr.clone();
+    let state = AppState::new(config, pool);
+
+    // Spawn lightweight background compute telemetry sampler (30s interval, 7d retention)
+    services::telemetry_history::spawn_telemetry_sampler(
+        state.pool.clone(),
+        state.telemetry.clone(),
+        state.docker.clone(),
+    );
+
+    let app = routes::build_router(state);
+
+    let listener = TcpListener::bind(&bind_addr)
+        .await
+        .with_context(|| format!("Failed to bind DockDeck listener to {}", bind_addr))?;
+
+    tracing::info!(addr = %bind_addr, "DockDeck homelab control panel listening");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("Server exited with error")?;
+
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("Shutdown signal received, stopping DockDeck gracefully");
+}

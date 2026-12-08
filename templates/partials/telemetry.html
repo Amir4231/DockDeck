@@ -1,0 +1,24 @@
+<div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-zinc-700 tabular-nums">
+  <div class="flex items-center gap-1.5" title="Host CPU usage">
+    <span class="text-zinc-500">CPU</span>
+    <span class="font-semibold text-zinc-900">{{ "{:.1}"|format(telemetry.cpu_percent) }}%</span>
+  </div>
+  <div class="flex items-center gap-1.5" title="Host RAM usage">
+    <span class="text-zinc-500">RAM</span>
+    <span class="font-semibold text-zinc-900">{{ "{:.1}"|format(telemetry.ram_used_gb) }}/{{ "{:.1}"|format(telemetry.ram_total_gb) }} GB</span>
+    <span class="hidden sm:inline text-zinc-400">({{ telemetry.ram_percent }}%)</span>
+  </div>
+  <div class="hidden sm:flex items-center gap-1.5" title="Primary disk free space">
+    <span class="text-zinc-500">Disk Free</span>
+    <span class="font-semibold text-zinc-900">{{ "{:.1}"|format(telemetry.disk_free_gb) }} GB</span>
+  </div>
+  {% if let Some(bat) = telemetry.battery_percent %}
+  <div class="flex items-center gap-1.5" title="ThinkPad BAT0 capacity">
+    <span class="text-zinc-500">BAT0</span>
+    <span class="font-semibold {% if *bat <= 20 %}text-red-600{% else %}text-emerald-700{% endif %}">{{ bat }}%</span>
+    {% if let Some(st) = telemetry.battery_status %}
+    <span class="hidden md:inline text-zinc-400">{{ st }}</span>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>

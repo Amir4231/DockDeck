@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+
+{% block title %}Node Telemetry — DockDeck{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  <div>
+    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">Node Telemetry</h1>
+    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
+      Live compute usage, historical trends, threshold alerts, and per-container resource consumption.
+    </p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2.5">
+    <div class="segmented-track" data-segmented>
+      <div class="segmented-pill"></div>
+      <a href="/telemetry?window=1h" class="segmented-item" data-active="{% if window == "1h" %}true{% else %}false{% endif %}">1h</a>
+      <a href="/telemetry?window=6h" class="segmented-item" data-active="{% if window == "6h" %}true{% else %}false{% endif %}">6h</a>
+      <a href="/telemetry?window=24h" class="segmented-item" data-active="{% if window == "24h" %}true{% else %}false{% endif %}">24h</a>
+    </div>
+    <span class="ledger-tag ledger-tag-emerald">Live · 3s</span>
+  </div>
+</div>
+
+<div id="telemetry-full-container"
+     hx-get="/partials/telemetry-full?window={{ window }}"
+     hx-trigger="every 3s"
+     hx-swap="innerHTML"
+     class="mt-5">
+  {% include "partials/telemetry_full.html" %}
+</div>
+{% endblock %}

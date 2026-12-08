@@ -1,0 +1,90 @@
+{% extends "layout.html" %}
+
+{% block title %}Activity Log — DockDeck{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+  <div>
+    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">Activity Log</h1>
+    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
+      Chronological audit trail of deployments, webhook triggers, container actions, and settings changes.
+    </p>
+  </div>
+  <span class="font-mono text-xs text-zinc-500 tabular-nums">{{ events.len() }} events</span>
+</div>
+
+<!-- Filter Bar -->
+<form method="GET" action="/activity" class="mt-5 surface-card p-3.5">
+  <div class="flex flex-col gap-2.5 md:flex-row md:items-center">
+    <input type="search" name="q" value="{{ filter_q }}" placeholder="Search by project slug, action, or summary..." class="field-input w-full md:flex-1" />
+    <div class="grid grid-cols-2 gap-2 md:flex md:w-auto">
+      <select name="status" onchange="this.form.submit()" class="w-full md:w-40">
+        <option value="all" {% if filter_status == "all" %}selected{% endif %}>All outcomes</option>
+        <option value="ok" {% if filter_status == "ok" %}selected{% endif %}>Recorded</option>
+        <option value="warn" {% if filter_status == "warn" %}selected{% endif %}>Warning</option>
+        <option value="error" {% if filter_status == "error" %}selected{% endif %}>Failed</option>
+      </select>
+      <button type="submit" class="btn btn-primary w-full md:w-auto">Filter</button>
+    </div>
+  </div>
+</form>
+
+{% if events.is_empty() %}
+<div class="mt-4 surface-card p-6 text-sm text-zinc-600">
+  No activity events match the current filter.
+</div>
+{% else %}
+<!-- Desktop Table -->
+<div class="mt-4 hidden md:block surface-card overflow-hidden">
+  <div class="overflow-x-auto">
+    <table class="w-full border-collapse text-left">
+      <thead class="bg-zinc-50/90 border-b border-zinc-200/80 text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+        <tr>
+          <th class="px-4 py-3 font-medium whitespace-nowrap">Status</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap">Action</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap">Project</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap w-[40%]">Summary</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap">Source</th>
+          <th class="px-4 py-3 font-medium whitespace-nowrap text-right">Time</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-zinc-200/80 text-xs">
+        {% for ev in events %}
+        <tr class="hover:bg-zinc-50/70">
+          <td class="px-4 py-3 whitespace-nowrap"><span class="ledger-tag {{ ev.status_class }}">{{ ev.status_label }}</span></td>
+          <td class="px-4 py-3 font-semibold text-zinc-900 whitespace-nowrap">{{ ev.action_label }}</td>
+          <td class="px-4 py-3 font-mono text-zinc-700 whitespace-nowrap">
+            {% if !ev.project_slug.is_empty() %}
+            <a href="/projects/{{ ev.project_slug }}" class="hover:text-[#D92D20]">{{ ev.project_slug }}</a>
+            {% else %}
+            <span class="text-zinc-400">global</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-3 text-zinc-700">{{ ev.summary }}</td>
+          <td class="px-4 py-3 font-mono text-zinc-500 whitespace-nowrap">{{ ev.actor_label }}</td>
+          <td class="px-4 py-3 font-mono text-zinc-500 whitespace-nowrap text-right tabular-nums">{{ ev.created_at }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Mobile Stacked Feed -->
+<div class="mt-4 block md:hidden divide-y divide-zinc-200/80 bg-white rounded-xl border border-zinc-200/90">
+  {% for ev in events %}
+  <div class="p-3.5 space-y-1.5">
+    <div class="flex items-center justify-between gap-2">
+      <span class="ledger-tag {{ ev.status_class }}">{{ ev.action_label }}</span>
+      <span class="font-mono text-[11px] text-zinc-500 tabular-nums shrink-0">{{ ev.created_at }}</span>
+    </div>
+    <div class="text-xs text-zinc-800">{{ ev.summary }}</div>
+    <div class="flex items-center justify-between font-mono text-[11px] text-zinc-500">
+      <span>{% if !ev.project_slug.is_empty() %}{{ ev.project_slug }}{% else %}global{% endif %}</span>
+      <span>{{ ev.actor_label }}</span>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

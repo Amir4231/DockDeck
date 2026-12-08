@@ -1,0 +1,262 @@
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+    pub slug: String,
+    pub repo_url: String,
+    pub image_ref: String,
+    pub compose_mode: String,
+    pub custom_compose_yaml: String,
+    pub memory_limit_mb: Option<i64>,
+    pub cpu_limit: String,
+    pub webhook_secret_hash: String,
+    pub webhook_token_encrypted: Vec<u8>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct ProjectRoute {
+    pub id: i64,
+    pub project_id: i64,
+    pub subdomain: String,
+    pub container_service: String,
+    pub internal_port: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct EnvVarRow {
+    pub id: i64,
+    #[allow(dead_code)]
+    pub project_id: i64,
+    pub key: String,
+    pub value_encrypted: Vec<u8>,
+    pub is_build_arg: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvVarView {
+    pub id: i64,
+    pub key: String,
+    pub value: String,
+    pub masked_value: String,
+    pub is_build_arg: bool,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct Deployment {
+    pub id: i64,
+    pub project_id: i64,
+    pub image_tag: String,
+    pub trigger_source: String,
+    pub status: String,
+    pub logs: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GlobalSettings {
+    pub base_domain: String,
+    pub ghcr_username: String,
+    pub ghcr_token_set: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SidebarProject {
+    pub name: String,
+    pub slug: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostTelemetry {
+    pub cpu_percent: f32,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub ram_percent: u8,
+    pub disk_free_gb: f64,
+    pub disk_total_gb: f64,
+    pub disk_used_percent: u8,
+    pub battery_percent: Option<u8>,
+    pub battery_status: Option<String>,
+    pub docker_connected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ContainerHealth {
+    Running,
+    Degraded,
+    Stopped,
+    NotDeployed,
+    DockerOffline,
+}
+
+impl ContainerHealth {
+    pub fn label(self) -> &'static str {
+        match self {
+            ContainerHealth::Running => "Running",
+            ContainerHealth::Degraded => "Degraded",
+            ContainerHealth::Stopped => "Stopped",
+            ContainerHealth::NotDeployed => "Not deployed",
+            ContainerHealth::DockerOffline => "Docker offline",
+        }
+    }
+
+    pub fn css_class(self) -> &'static str {
+        match self {
+            ContainerHealth::Running => "ledger-tag-emerald",
+            ContainerHealth::Degraded => "ledger-tag-amber",
+            ContainerHealth::Stopped => "ledger-tag-slate",
+            ContainerHealth::NotDeployed => "ledger-tag-slate",
+            ContainerHealth::DockerOffline => "ledger-tag-crimson",
+        }
+    }
+
+    pub fn filter_key(self) -> &'static str {
+        match self {
+            ContainerHealth::Running => "running",
+            ContainerHealth::Degraded => "degraded",
+            ContainerHealth::Stopped => "stopped",
+            ContainerHealth::NotDeployed => "not_deployed",
+            ContainerHealth::DockerOffline => "offline",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectCardView {
+    pub id: i64,
+    pub name: String,
+    pub slug: String,
+    pub compose_mode_label: String,
+    pub primary_url: Option<String>,
+    pub primary_host: Option<String>,
+    pub extra_routes_count: usize,
+    pub routes: Vec<RouteDisplay>,
+    pub container_status: ContainerHealth,
+    pub container_count: usize,
+    pub running_count: usize,
+    pub last_deploy_status_label: String,
+    pub last_deploy_status_class: String,
+    pub last_deploy_time: String,
+    pub is_deploying: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteDisplay {
+    pub subdomain: String,
+    pub fqdn: String,
+    pub url: String,
+    pub container_service: String,
+    pub internal_port: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeploymentView {
+    pub id: i64,
+    pub image_tag: String,
+    pub trigger_label: String,
+    pub status_label: String,
+    pub status_class: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub logs: String,
+}
+
+/// Centralized human-readable formatting helpers (never expose raw DB enums in UI).
+pub fn format_compose_mode(mode: &str) -> &'static str {
+    match mode {
+        "simple_image" => "Simple Image",
+        "custom_compose" => "Custom Compose",
+        _ => "Simple Image",
+    }
+}
+
+pub fn format_deploy_status(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "success" => ("Succeeded", "ledger-tag-emerald"),
+        "running" => ("Deploying", "ledger-tag-amber"),
+        "queued" => ("Queued", "ledger-tag-amber"),
+        "failed" => ("Failed", "ledger-tag-crimson"),
+        _ => ("Never deployed", "ledger-tag-slate"),
+    }
+}
+
+pub fn format_trigger_source(source: &str) -> &'static str {
+    match source {
+        "webhook" => "GitHub Webhook",
+        "manual" => "Manual Deploy",
+        _ => "Manual Deploy",
+    }
+}
+
+pub fn format_timestamp_short(iso: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso) {
+        dt.format("%Y-%m-%d %H:%M UTC").to_string()
+    } else {
+        iso.to_string()
+    }
+}
+
+pub fn mask_secret(value: &str) -> String {
+    if value.is_empty() {
+        return "(empty)".to_string();
+    }
+    let len = value.chars().count();
+    if len <= 4 {
+        return "••••".to_string();
+    }
+    let tail: String = value.chars().skip(len - 3).collect();
+    format!("••••••••{}", tail)
+}
+
+/// Natural alphanumeric sort comparator so `app-2` comes before `app-10`.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+
+    loop {
+        match (ai.peek(), bi.peek()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(&ac), Some(&bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
+                let mut an = String::new();
+                while let Some(&c) = ai.peek() {
+                    if c.is_ascii_digit() {
+                        an.push(c);
+                        ai.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut bn = String::new();
+                while let Some(&c) = bi.peek() {
+                    if c.is_ascii_digit() {
+                        bn.push(c);
+                        bi.next();
+                    } else {
+                        break;
+                    }
+                }
+                let a_num = an.parse::<u128>().unwrap_or(0);
+                let b_num = bn.parse::<u128>().unwrap_or(0);
+                match a_num.cmp(&b_num) {
+                    std::cmp::Ordering::Equal => continue,
+                    other => return other,
+                }
+            }
+            (Some(&ac), Some(&bc)) => {
+                let ord = ac.to_ascii_lowercase().cmp(&bc.to_ascii_lowercase());
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}

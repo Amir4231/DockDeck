@@ -1,0 +1,343 @@
+{% extends "layout.html" %}
+
+{% block title %}{{ project.name }} — DockDeck{% endblock %}
+
+{% block content %}
+<!-- Project Header -->
+<div class="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+  <div>
+    <div class="flex flex-wrap items-center gap-2.5">
+      <h1 class="text-2xl font-bold tracking-tight text-zinc-900">{{ project.name }}</h1>
+      <span class="ledger-tag {{ container_status.css_class() }}">{{ container_status.label() }}</span>
+    </div>
+    <div class="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs text-zinc-500">
+      <span>/srv/apps/{{ project.slug }}</span>
+      <span>·</span>
+      <span>{{ compose_mode_label }}</span>
+      {% if let Some(mem) = project.memory_limit_mb %}
+      <span>·</span>
+      <span class="tabular-nums">{{ mem }} MB RAM cap</span>
+      {% endif %}
+      {% if !project.cpu_limit.is_empty() %}
+      <span>·</span>
+      <span class="tabular-nums">{{ project.cpu_limit }} CPU cap</span>
+      {% endif %}
+      {% if container_count > 0 %}
+      <span>·</span>
+      <span class="tabular-nums">{{ running_count }}/{{ container_count }} containers up</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+    <form method="POST" action="/projects/{{ project.slug }}/deploy" class="col-span-2 sm:col-span-1">
+      <button type="submit" class="btn btn-primary w-full sm:w-auto" {% if is_deploying %}disabled{% endif %}>
+        {% if is_deploying %}Deploying...{% else %}Deploy Latest{% endif %}
+      </button>
+    </form>
+    <button type="button" hx-post="/projects/{{ project.slug }}/start" hx-target="#toast-host" hx-swap="beforeend" class="btn btn-secondary w-full sm:w-auto">Start</button>
+    <button type="button" hx-post="/projects/{{ project.slug }}/restart" hx-target="#toast-host" hx-swap="beforeend" class="btn btn-secondary w-full sm:w-auto">Restart</button>
+    <button type="button" hx-post="/projects/{{ project.slug }}/stop" hx-target="#toast-host" hx-swap="beforeend" class="btn btn-secondary w-full sm:w-auto">Stop</button>
+  </div>
+</div>
+
+<!-- Project Sub-Navigation (Sliding Segmented Control) -->
+<div class="mt-5 max-w-full overflow-x-auto no-scrollbar">
+  <div class="segmented-track" data-segmented>
+    <div class="segmented-pill"></div>
+    <a href="/projects/{{ project.slug }}" class="segmented-item" data-active="true">Overview &amp; Routes</a>
+    <a href="/projects/{{ project.slug }}/env" class="segmented-item" data-active="false">Env Vars</a>
+    <a href="/projects/{{ project.slug }}/workflow" class="segmented-item" data-active="false">GitHub Workflow</a>
+    <a href="/projects/{{ project.slug }}/logs" class="segmented-item" data-active="false">Live Logs</a>
+  </div>
+</div>
+
+{% if let Some(msg) = flash %}
+<div class="mt-4 flex items-center gap-2.5 rounded-[3px] border border-emerald-300 border-l-[3px] border-l-emerald-600 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
+  <svg class="h-4 w-4 shrink-0 text-emerald-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path class="check-draw" d="M5 13l4 4L19 7"/></svg>
+  <span>{{ msg }}</span>
+</div>
+{% endif %}
+
+{% if let Some(dep_id) = active_deploy_id %}
+<!-- Live Deployment SSE Console -->
+<section id="live-deploy-panel" class="mt-5 surface-card overflow-hidden border-zinc-800">
+  <div class="border-b border-zinc-800 bg-[#14171D] px-4 py-3 flex items-center justify-between gap-2 text-white">
+    <div class="flex items-center gap-2.5">
+      <span class="font-mono text-xs font-semibold">Live Deployment #{{ dep_id }}</span>
+      <span id="live-deploy-badge" class="ledger-tag ledger-tag-amber">Streaming...</span>
+    </div>
+    <button type="button" onclick="window.location.href='/projects/{{ project.slug }}'" class="text-xs font-mono text-zinc-400 hover:text-white">Refresh</button>
+  </div>
+  <div id="live-deploy-output" class="log-terminal max-h-80 overflow-y-auto p-4 whitespace-pre-wrap break-words"></div>
+</section>
+{% endif %}
+
+<div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
+  <!-- Edit Configuration & Routes -->
+  <form id="project-edit-form" method="POST" action="/projects/{{ project.slug }}" class="space-y-5 lg:col-span-7">
+    <input type="hidden" name="routes_json" id="edit-routes-json" value="[]" />
+
+    <section class="surface-card p-5 space-y-4">
+      <h2 class="text-base font-semibold text-zinc-900">Project Configuration</h2>
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label for="edit-name" class="block text-xs font-semibold text-zinc-700">Project Name</label>
+          <input id="edit-name" name="name" type="text" required value="{{ project.name }}" class="field-input mt-1.5 w-full" />
+        </div>
+        <div>
+          <label for="edit-repo" class="block text-xs font-semibold text-zinc-700">GitHub Repository</label>
+          <input id="edit-repo" name="repo_url" type="text" value="{{ project.repo_url }}" placeholder="owner/repo" class="field-input mt-1.5 w-full font-mono" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label for="edit-image" class="block text-xs font-semibold text-zinc-700">Container Image Ref</label>
+          <input id="edit-image" name="image_ref" type="text" value="{{ project.image_ref }}" class="field-input mt-1.5 w-full font-mono" />
+        </div>
+        <div>
+          <label for="edit-mode" class="block text-xs font-semibold text-zinc-700">Compose Mode</label>
+          <select id="edit-mode" name="compose_mode" class="mt-1.5 w-full">
+            <option value="simple_image" {% if project.compose_mode == "simple_image" %}selected{% endif %}>Simple Image (Auto Traefik)</option>
+            <option value="custom_compose" {% if project.compose_mode == "custom_compose" %}selected{% endif %}>Custom Compose YAML</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="edit-custom-yaml-wrap" class="{% if project.compose_mode != "custom_compose" %}hidden{% endif %}">
+        <label for="edit-custom-yaml" class="block text-xs font-semibold text-zinc-700">Custom compose.yml</label>
+        <textarea id="edit-custom-yaml" name="custom_compose_yaml" rows="10" class="field-input mt-1.5 w-full font-mono text-xs">{{ project.custom_compose_yaml }}</textarea>
+      </div>
+
+      <!-- Resource Limits (Memory & CPU) -->
+      <div class="border-t border-zinc-200 pt-4 space-y-3">
+        <div>
+          <h3 class="text-sm font-semibold text-zinc-900">Container Resource Limits</h3>
+          <p class="text-xs text-zinc-500">Applied via Docker Compose (<span class="font-mono">mem_limit</span> / <span class="font-mono">cpus</span>) on next deploy.</p>
+        </div>
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label for="edit-mem-limit" class="block text-xs font-semibold text-zinc-700">Memory Limit (MB)</label>
+            <input id="edit-mem-limit" name="memory_limit_mb" type="number" min="32" max="65536" value="{% if let Some(mem) = project.memory_limit_mb %}{{ mem }}{% endif %}" placeholder="Unlimited" class="field-input mt-1.5 w-full font-mono tabular-nums" />
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" onclick="document.getElementById('edit-mem-limit').value='256'" class="btn btn-secondary btn-sm">256 MB</button>
+              <button type="button" onclick="document.getElementById('edit-mem-limit').value='512'" class="btn btn-secondary btn-sm">512 MB</button>
+              <button type="button" onclick="document.getElementById('edit-mem-limit').value='1024'" class="btn btn-secondary btn-sm">1 GB</button>
+              <button type="button" onclick="document.getElementById('edit-mem-limit').value='2048'" class="btn btn-secondary btn-sm">2 GB</button>
+              <button type="button" onclick="document.getElementById('edit-mem-limit').value=''" class="btn btn-secondary btn-sm">Unlimited</button>
+            </div>
+          </div>
+          <div>
+            <label for="edit-cpu-limit" class="block text-xs font-semibold text-zinc-700">CPU Limit (Cores)</label>
+            <input id="edit-cpu-limit" name="cpu_limit" type="text" value="{{ project.cpu_limit }}" placeholder="Unlimited" class="field-input mt-1.5 w-full font-mono tabular-nums" />
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" onclick="document.getElementById('edit-cpu-limit').value='0.5'" class="btn btn-secondary btn-sm">0.5</button>
+              <button type="button" onclick="document.getElementById('edit-cpu-limit').value='1'" class="btn btn-secondary btn-sm">1.0</button>
+              <button type="button" onclick="document.getElementById('edit-cpu-limit').value='2'" class="btn btn-secondary btn-sm">2.0</button>
+              <button type="button" onclick="document.getElementById('edit-cpu-limit').value=''" class="btn btn-secondary btn-sm">Unlimited</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Routes Editor -->
+      <div class="border-t border-zinc-200 pt-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-zinc-900">Subdomain Routes</h3>
+          <button id="edit-add-route" type="button" class="btn btn-secondary btn-sm">+ Add Route</button>
+        </div>
+        <div id="edit-routes-list" class="space-y-2.5"></div>
+      </div>
+
+      <div class="border-t border-zinc-200 pt-4 flex justify-end">
+        <button type="submit" class="btn btn-primary w-full sm:w-auto">Save Changes</button>
+      </div>
+    </section>
+  </form>
+
+  <!-- Right Column: Live Routes, Compose Preview & Danger Zone -->
+  <div class="space-y-5 lg:col-span-5">
+    <section class="surface-card p-5 space-y-3">
+      <h2 class="text-base font-semibold text-zinc-900">Active Public Endpoints</h2>
+      <div class="space-y-2">
+        {% for r in routes %}
+        <div class="surface-well flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 px-3.5 py-2.5">
+          <a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" class="font-mono text-xs font-semibold text-zinc-900 hover:text-[#D92D20] break-all">
+            {{ r.url }}
+          </a>
+          <span class="font-mono text-[11px] text-zinc-500 shrink-0">{{ r.container_service }}:{{ r.internal_port }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="surface-card p-5 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-base font-semibold text-zinc-900">Generated compose.yml</h2>
+        <button type="button" onclick="dockdeckCopyById('compose-preview-code', this)" class="btn btn-secondary btn-sm">Copy</button>
+      </div>
+      <pre id="compose-preview-code" class="log-terminal overflow-x-auto rounded-lg p-3.5 max-h-72">{{ compose_preview }}</pre>
+    </section>
+
+    <section class="surface-card border-red-200 p-5 space-y-3">
+      <h2 class="text-sm font-semibold text-red-900">Delete Project</h2>
+      <p class="text-xs text-zinc-600">Stops the stack via <span class="font-mono">docker compose down</span> and removes its configuration from DockDeck.</p>
+      <form method="POST" action="/projects/{{ project.slug }}/delete" onsubmit="return confirm('Delete {{ project.name }}? This stops its containers and removes it from DockDeck.');" class="space-y-3">
+        <label class="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer">
+          <input type="checkbox" name="remove_volumes" value="1" class="rounded border-zinc-300" />
+          <span>Also remove Docker volumes (<span class="font-mono">-v</span>)</span>
+        </label>
+        <button type="submit" class="btn btn-danger w-full sm:w-auto">Delete Project</button>
+      </form>
+    </section>
+  </div>
+</div>
+
+<!-- Deployment History -->
+<section class="mt-6 surface-card overflow-hidden">
+  <div class="border-b border-zinc-200/80 px-5 py-3.5 flex items-center justify-between">
+    <h2 class="text-base font-semibold text-zinc-900">Recent Deployments</h2>
+    <span class="font-mono text-xs text-zinc-500 tabular-nums">{{ deployments.len() }} recorded</span>
+  </div>
+
+  {% if deployments.is_empty() %}
+  <div class="p-6 text-sm text-zinc-600">
+    No deployments recorded yet. Click <strong>Deploy Latest</strong> above or trigger the GitHub Actions webhook.
+  </div>
+  {% else %}
+  <div class="divide-y divide-zinc-200/80">
+    {% for d in deployments %}
+    <details class="group">
+      <summary class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-3.5 cursor-pointer hover:bg-zinc-50 list-none">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span class="ledger-tag {{ d.status_class }}">{{ d.status_label }}</span>
+          <span class="font-mono text-xs font-semibold text-zinc-900">#{{ d.id }}</span>
+          <span class="font-mono text-xs text-zinc-600">tag: {{ d.image_tag }}</span>
+          <span class="text-xs text-zinc-500">{{ d.trigger_label }}</span>
+        </div>
+        <span class="font-mono text-xs text-zinc-500 tabular-nums">{{ d.started_at }}</span>
+      </summary>
+      <div class="border-t border-zinc-100 bg-zinc-50/70 px-5 py-3.5">
+        <pre class="log-terminal overflow-x-auto rounded-lg p-3.5 max-h-80">{% if d.logs.is_empty() %}(No output yet){% else %}{{ d.logs }}{% endif %}</pre>
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const baseDomain = "{{ base_domain }}";
+  const modeSelect = document.getElementById("edit-mode");
+  const customWrap = document.getElementById("edit-custom-yaml-wrap");
+  const routesList = document.getElementById("edit-routes-list");
+  const addBtn = document.getElementById("edit-add-route");
+  const jsonInput = document.getElementById("edit-routes-json");
+  const form = document.getElementById("project-edit-form");
+
+  let routes = [
+    {% for r in routes %}
+    { subdomain: "{{ r.subdomain }}", container_service: "{{ r.container_service }}", internal_port: {{ r.internal_port }} }{% if !loop.last %},{% endif %}
+    {% endfor %}
+  ];
+  if (routes.length === 0) {
+    routes.push({ subdomain: "", container_service: "web", internal_port: 8000 });
+  }
+
+  modeSelect.addEventListener("change", () => {
+    customWrap.classList.toggle("hidden", modeSelect.value !== "custom_compose");
+  });
+
+  function render() {
+    routesList.innerHTML = "";
+    routes.forEach((r, idx) => {
+      const div = document.createElement("div");
+      div.className = "surface-well p-3 space-y-2";
+      div.innerHTML = `
+        <div class="flex items-center justify-between">
+          <span class="font-mono text-[11px] font-semibold text-zinc-600">Route #${idx + 1}</span>
+          ${routes.length > 1 ? `<button type="button" data-rm="${idx}" class="text-xs font-medium text-red-600 hover:text-red-800">Remove</button>` : ""}
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <div class="sm:col-span-6 flex items-center">
+            <input type="text" data-f="subdomain" data-i="${idx}" value="${r.subdomain}" required pattern="[a-z0-9-]+" class="field-input w-full rounded-r-none font-mono text-xs" />
+            <span class="inline-flex items-center rounded-r-lg border border-l-0 border-zinc-300 bg-zinc-100 px-2 py-2 font-mono text-[11px] text-zinc-600 whitespace-nowrap">.${baseDomain}</span>
+          </div>
+          <div class="sm:col-span-3">
+            <input type="text" data-f="container_service" data-i="${idx}" value="${r.container_service}" required placeholder="web" class="field-input w-full font-mono text-xs" />
+          </div>
+          <div class="sm:col-span-3">
+            <input type="number" data-f="internal_port" data-i="${idx}" value="${r.internal_port}" min="1" max="65535" required class="field-input w-full font-mono text-xs tabular-nums" />
+          </div>
+        </div>
+      `;
+      routesList.appendChild(div);
+    });
+
+    routesList.querySelectorAll("[data-f]").forEach((el) => {
+      el.addEventListener("input", (e) => {
+        const i = Number(e.target.dataset.i);
+        const f = e.target.dataset.f;
+        routes[i][f] = f === "internal_port" ? Number(e.target.value) : e.target.value;
+      });
+    });
+
+    routesList.querySelectorAll("[data-rm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        routes.splice(Number(btn.dataset.rm), 1);
+        render();
+      });
+    });
+  }
+
+  addBtn.addEventListener("click", () => {
+    routes.push({ subdomain: "", container_service: "web", internal_port: 8080 });
+    render();
+  });
+
+  form.addEventListener("submit", () => {
+    jsonInput.value = JSON.stringify(routes);
+  });
+
+  render();
+
+  {% if let Some(dep_id) = active_deploy_id %}
+  const liveOut = document.getElementById("live-deploy-output");
+  const liveBadge = document.getElementById("live-deploy-badge");
+  if (liveOut && liveBadge) {
+    const depEs = new EventSource("/api/deployments/{{ dep_id }}/stream");
+    depEs.addEventListener("log", (evt) => {
+      const line = document.createElement("div");
+      const text = evt.data || "";
+      if (text.startsWith("[ERROR]")) {
+        line.className = "text-rose-400 font-semibold";
+      } else if (text.startsWith("[HINT]")) {
+        line.className = "mt-1 rounded bg-amber-950/70 border border-amber-700/60 px-2.5 py-1.5 text-amber-200";
+      } else if (text.startsWith("==>")) {
+        line.className = "text-emerald-300 font-semibold";
+      }
+      line.textContent = text;
+      liveOut.appendChild(line);
+      liveOut.scrollTop = liveOut.scrollHeight;
+    });
+    depEs.addEventListener("done", (evt) => {
+      depEs.close();
+      const st = evt.data;
+      if (st === "success") {
+        liveBadge.className = "ledger-tag ledger-tag-emerald";
+        liveBadge.textContent = "Succeeded";
+      } else {
+        liveBadge.className = "ledger-tag ledger-tag-crimson";
+        liveBadge.textContent = "Failed";
+      }
+    });
+  }
+  {% endif %}
+})();
+</script>
+{% endblock %}

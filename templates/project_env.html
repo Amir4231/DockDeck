@@ -1,0 +1,173 @@
+{% extends "layout.html" %}
+
+{% block title %}Env Vars · {{ project.name }} — DockDeck{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  <div>
+    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">{{ project.name }}</h1>
+    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
+      Encrypted with AES-256-GCM in SQLite and written atomically to <span class="font-mono text-zinc-800">/srv/apps/{{ project.slug }}/.env</span> (mode 0600) on deploy.
+    </p>
+  </div>
+  <form method="POST" action="/projects/{{ project.slug }}/deploy">
+    <button type="submit" class="btn btn-primary w-full sm:w-auto">Deploy &amp; Sync .env</button>
+  </form>
+</div>
+
+<!-- Project Sub-Navigation -->
+<div class="mt-5 max-w-full overflow-x-auto no-scrollbar">
+  <div class="segmented-track" data-segmented>
+    <div class="segmented-pill"></div>
+    <a href="/projects/{{ project.slug }}" class="segmented-item" data-active="false">Overview &amp; Routes</a>
+    <a href="/projects/{{ project.slug }}/env" class="segmented-item" data-active="true">Env Vars</a>
+    <a href="/projects/{{ project.slug }}/workflow" class="segmented-item" data-active="false">GitHub Workflow</a>
+    <a href="/projects/{{ project.slug }}/logs" class="segmented-item" data-active="false">Live Logs</a>
+  </div>
+</div>
+
+{% if let Some(msg) = flash %}
+<div class="mt-4 flex items-center gap-2.5 rounded-[3px] border border-emerald-300 border-l-[3px] border-l-emerald-600 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
+  <svg class="h-4 w-4 shrink-0 text-emerald-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path class="check-draw" d="M5 13l4 4L19 7"/></svg>
+  <span>{{ msg }}</span>
+</div>
+{% endif %}
+
+<div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
+  <!-- Left: Stored Variables List -->
+  <div class="lg:col-span-7 space-y-4">
+    <div class="surface-card overflow-hidden">
+      <div class="border-b border-zinc-200/80 px-4 py-3 flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold text-zinc-900">Configured Variables</h2>
+        <span class="font-mono text-xs text-zinc-500 tabular-nums">{{ env_vars.len() }} total</span>
+      </div>
+
+      {% if env_vars.is_empty() %}
+      <div class="p-6 text-sm text-zinc-600">
+        No environment variables saved yet. Add a single variable or paste a raw <span class="font-mono">.env</span> block.
+      </div>
+      {% else %}
+      <!-- Desktop Table -->
+      <div class="hidden md:block overflow-x-auto">
+        <table class="w-full border-collapse text-left">
+          <thead class="bg-zinc-50/90 border-b border-zinc-200/80 text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+            <tr>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap">Key</th>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap">Value (Masked)</th>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap">Scope</th>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-zinc-200/80 text-xs font-mono">
+            {% for ev in env_vars %}
+            <tr class="hover:bg-zinc-50/70">
+              <td class="px-4 py-3 font-semibold text-zinc-900 break-all">{{ ev.key }}</td>
+              <td class="px-4 py-3 text-zinc-600 break-all">
+                <span data-secret-display="{{ ev.id }}" data-masked="{{ ev.masked_value }}" data-raw="{{ ev.value }}">{{ ev.masked_value }}</span>
+              </td>
+              <td class="px-4 py-3 whitespace-nowrap">
+                {% if ev.is_build_arg %}
+                <span class="ledger-tag ledger-tag-amber">Build Arg + Runtime</span>
+                {% else %}
+                <span class="ledger-tag ledger-tag-slate">Runtime</span>
+                {% endif %}
+              </td>
+              <td class="px-4 py-3 whitespace-nowrap text-right">
+                <div class="inline-flex items-center gap-1.5">
+                  <button type="button" onclick="toggleSecret('{{ ev.id }}', this)" class="btn btn-secondary btn-sm">Reveal</button>
+                  <form method="POST" action="/projects/{{ project.slug }}/env/{{ ev.id }}/delete" class="inline">
+                    <button type="submit" class="btn btn-secondary btn-sm text-red-700 hover:border-red-300">Delete</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Mobile Stacked Feed -->
+      <div class="block md:hidden divide-y divide-zinc-200/80">
+        {% for ev in env_vars %}
+        <div class="p-3.5 space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <span class="font-mono text-xs font-semibold text-zinc-900 break-all">{{ ev.key }}</span>
+            {% if ev.is_build_arg %}
+            <span class="ledger-tag ledger-tag-amber shrink-0">Build Arg</span>
+            {% else %}
+            <span class="ledger-tag ledger-tag-slate shrink-0">Runtime</span>
+            {% endif %}
+          </div>
+          <div class="surface-well px-2.5 py-1.5 font-mono text-xs text-zinc-700 break-all">
+            <span data-secret-display="m-{{ ev.id }}" data-masked="{{ ev.masked_value }}" data-raw="{{ ev.value }}">{{ ev.masked_value }}</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="toggleSecret('m-{{ ev.id }}', this)" class="btn btn-secondary btn-sm w-full">Reveal</button>
+            <form method="POST" action="/projects/{{ project.slug }}/env/{{ ev.id }}/delete">
+              <button type="submit" class="btn btn-secondary btn-sm w-full text-red-700">Delete</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Right: Add Variable + Bulk Paste (collapsible on mobile, open on desktop) -->
+  <div class="lg:col-span-5 space-y-4">
+    <details class="surface-card overflow-hidden" open>
+      <summary class="px-5 py-3.5 text-sm font-semibold text-zinc-900 cursor-pointer border-b border-zinc-200/80 list-none flex items-center justify-between">
+        <span>+ Add / Update Variable</span>
+        <span class="font-mono text-[11px] text-zinc-400">KEY=VALUE</span>
+      </summary>
+      <form method="POST" action="/projects/{{ project.slug }}/env" class="p-5 space-y-3.5">
+        <div>
+          <label for="env-key" class="block text-xs font-semibold text-zinc-700">Key</label>
+          <input id="env-key" name="key" type="text" required pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder="APP_KEY" class="field-input mt-1 w-full font-mono text-xs" />
+        </div>
+        <div>
+          <label for="env-value" class="block text-xs font-semibold text-zinc-700">Value</label>
+          <input id="env-value" name="value" type="text" placeholder="base64:..." class="field-input mt-1 w-full font-mono text-xs" />
+        </div>
+        <label class="flex items-start gap-2 text-xs text-zinc-700 cursor-pointer">
+          <input type="checkbox" name="is_build_arg" value="1" class="mt-0.5 rounded border-zinc-300" />
+          <span>Pass as Docker <span class="font-mono">build-arg</span> in GitHub Actions workflow (e.g., <span class="font-mono">VITE_*</span>)</span>
+        </label>
+        <button type="submit" class="btn btn-primary w-full">Save Variable</button>
+      </form>
+    </details>
+
+    <details class="surface-card overflow-hidden" open>
+      <summary class="px-5 py-3.5 text-sm font-semibold text-zinc-900 cursor-pointer border-b border-zinc-200/80 list-none flex items-center justify-between">
+        <span>Bulk Import .env</span>
+        <span class="font-mono text-[11px] text-zinc-400">Paste raw file</span>
+      </summary>
+      <form method="POST" action="/projects/{{ project.slug }}/env/bulk" class="p-5 space-y-3.5">
+        <textarea name="raw_env" rows="7" required placeholder="APP_ENV=production&#10;DB_HOST=postgres&#10;REDIS_URL=redis://redis:6379" class="field-input w-full font-mono text-xs"></textarea>
+        <p class="text-[11px] text-zinc-500">Comments (<span class="font-mono">#</span>) and blank lines are ignored. Existing keys will be updated.</p>
+        <button type="submit" class="btn btn-secondary w-full">Import Variables</button>
+      </form>
+    </details>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function toggleSecret(id, btn) {
+  const el = document.querySelector(`[data-secret-display="${id}"]`);
+  if (!el) return;
+  const revealed = el.dataset.revealed === "true";
+  if (revealed) {
+    el.textContent = el.dataset.masked;
+    el.dataset.revealed = "false";
+    btn.textContent = "Reveal";
+  } else {
+    el.textContent = el.dataset.raw;
+    el.dataset.revealed = "true";
+    btn.textContent = "Hide";
+  }
+}
+</script>
+{% endblock %}

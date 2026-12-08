@@ -1,0 +1,127 @@
+{% extends "layout.html" %}
+
+{% block title %}GitHub Workflow · {{ project.name }} — DockDeck{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  <div>
+    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">{{ project.name }}</h1>
+    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
+      Offload heavy Docker builds to GitHub Actions, push to <span class="font-mono text-zinc-800">ghcr.io</span>, and trigger this node over Tailscale.
+    </p>
+  </div>
+  <button type="button" onclick="dockdeckCopyById('workflow-yaml-code', this)" class="btn btn-primary w-full sm:w-auto">Copy Workflow YAML</button>
+</div>
+
+<!-- Project Sub-Navigation -->
+<div class="mt-5 max-w-full overflow-x-auto no-scrollbar">
+  <div class="segmented-track" data-segmented>
+    <div class="segmented-pill"></div>
+    <a href="/projects/{{ project.slug }}" class="segmented-item" data-active="false">Overview &amp; Routes</a>
+    <a href="/projects/{{ project.slug }}/env" class="segmented-item" data-active="false">Env Vars</a>
+    <a href="/projects/{{ project.slug }}/workflow" class="segmented-item" data-active="true">GitHub Workflow</a>
+    <a href="/projects/{{ project.slug }}/logs" class="segmented-item" data-active="false">Live Logs</a>
+  </div>
+</div>
+
+{% if let Some(msg) = flash %}
+<div class="mt-4 flex items-center gap-2.5 rounded-[3px] border border-emerald-300 border-l-[3px] border-l-emerald-600 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
+  <svg class="h-4 w-4 shrink-0 text-emerald-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path class="check-draw" d="M5 13l4 4L19 7"/></svg>
+  <span>{{ msg }}</span>
+</div>
+{% endif %}
+
+<!-- 3-Step Pipeline Mental Model -->
+<div class="mt-5 grid grid-cols-1 gap-3 md:grid-cols-3">
+  <div class="surface-card p-3.5">
+    <div class="font-mono text-[11px] font-semibold text-[#D92D20]">STEP 1 · PUSH CODE</div>
+    <div class="mt-1 text-sm font-semibold text-zinc-900">Save YAML to your repo</div>
+    <p class="mt-0.5 text-xs text-zinc-600">Commit the file below to <span class="font-mono">.github/workflows/deploy.yml</span> and push to <span class="font-mono">main</span>.</p>
+  </div>
+  <div class="surface-card p-3.5">
+    <div class="font-mono text-[11px] font-semibold text-[#D92D20]">STEP 2 · BUILD ON GITHUB</div>
+    <div class="mt-1 text-sm font-semibold text-zinc-900">Auto-push to ghcr.io</div>
+    <p class="mt-0.5 text-xs text-zinc-600">GitHub builds your Dockerfile using its built-in <span class="font-mono">GITHUB_TOKEN</span> (no extra GHCR secret needed on GitHub).</p>
+  </div>
+  <div class="surface-card p-3.5">
+    <div class="font-mono text-[11px] font-semibold text-[#D92D20]">STEP 3 · PULL ON THINKPAD</div>
+    <div class="mt-1 text-sm font-semibold text-zinc-900">Webhook triggers deploy</div>
+    <p class="mt-0.5 text-xs text-zinc-600">GitHub calls DockDeck over Tailscale; DockDeck pulls the image from <span class="font-mono">ghcr.io</span> and restarts the container.</p>
+  </div>
+</div>
+
+<!-- Stack Preset Selector -->
+<div class="mt-4 surface-card p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+  <div>
+    <div class="text-sm font-semibold text-zinc-900">Stack Preset</div>
+    <p class="text-xs text-zinc-500">
+      {% if build_arg_count > 0 %}
+      Automatically includes <span class="font-mono font-semibold text-zinc-800">{{ build_arg_count }}</span> build argument{% if build_arg_count > 1 %}s{% endif %} from Env Vars.
+      {% else %}
+      Mark any variable as a build arg on the Env Vars tab to inject it into <span class="font-mono">build-args</span>.
+      {% endif %}
+    </p>
+  </div>
+  <form method="GET" action="/projects/{{ project.slug }}/workflow" class="w-full sm:w-64">
+    <select name="preset" onchange="this.form.submit()" aria-label="Select stack preset" class="w-full">
+      <option value="generic" {% if preset == "generic" %}selected{% endif %}>Generic Dockerfile</option>
+      <option value="laravel" {% if preset == "laravel" %}selected{% endif %}>Laravel + Vite / Reverb</option>
+      <option value="rust" {% if preset == "rust" %}selected{% endif %}>Rust Binary</option>
+      <option value="node" {% if preset == "node" %}selected{% endif %}>Node.js / Next.js</option>
+      <option value="static" {% if preset == "static" %}selected{% endif %}>Static Site (Nginx/Caddy)</option>
+    </select>
+  </form>
+</div>
+
+<div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
+  <!-- Generated YAML -->
+  <section class="surface-card overflow-hidden lg:col-span-7">
+    <div class="border-b border-zinc-200/80 px-4 py-3 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <span class="font-mono text-xs font-semibold text-zinc-900">.github/workflows/deploy.yml</span>
+        <span class="ledger-tag ledger-tag-slate">{{ preset_label }}</span>
+      </div>
+      <button type="button" onclick="dockdeckCopyById('workflow-yaml-code', this)" class="btn btn-secondary btn-sm">Copy</button>
+    </div>
+    <pre id="workflow-yaml-code" class="log-terminal overflow-x-auto p-4 text-xs leading-relaxed">{{ workflow_yaml }}</pre>
+  </section>
+
+  <!-- Secrets Checklist & Webhook Credentials -->
+  <div class="space-y-5 lg:col-span-5">
+    <section class="surface-card p-5 space-y-3.5">
+      <h2 class="text-base font-semibold text-zinc-900">GitHub Secrets &amp; Variables Checklist</h2>
+      <p class="text-xs text-zinc-500">Add these under your repository's <strong>Settings → Secrets and variables → Actions</strong>.</p>
+
+      <div class="space-y-2.5">
+        {% for item in checklist %}
+        <div class="surface-well p-3 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-mono text-xs font-semibold text-zinc-900 break-all">{{ item.name }}</span>
+            <span class="ledger-tag {% if item.kind == "Secret" %}ledger-tag-crimson{% else %}ledger-tag-amber{% endif %} shrink-0">{{ item.kind }}</span>
+          </div>
+          <p class="text-[11px] text-zinc-600">{{ item.description }}</p>
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <code class="text-[11px] text-zinc-700 break-all">{{ item.suggested_value }}</code>
+            <button type="button" onclick="dockdeckCopy('{{ item.suggested_value }}', this)" class="btn btn-secondary btn-sm shrink-0 w-full sm:w-auto">Copy Value</button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="surface-card p-5 space-y-3">
+      <h2 class="text-base font-semibold text-zinc-900">Deploy Webhook Endpoint</h2>
+      <div class="surface-well p-3 space-y-2 font-mono text-xs">
+        <div class="text-[11px] text-zinc-500">POST Endpoint (Tailscale only)</div>
+        <div class="font-semibold text-zinc-900 break-all">{{ webhook_url }}</div>
+      </div>
+      <div class="flex flex-col sm:flex-row gap-2">
+        <button type="button" onclick="dockdeckCopy('{{ webhook_url }}', this)" class="btn btn-secondary btn-sm w-full sm:w-auto">Copy URL</button>
+        <form method="POST" action="/projects/{{ project.slug }}/workflow/rotate" onsubmit="return confirm('Rotate webhook token? Existing GitHub Actions workflows will need the new DOCKDECK_DEPLOY_TOKEN.');" class="w-full sm:w-auto">
+          <button type="submit" class="btn btn-secondary btn-sm w-full text-red-700">Rotate Token</button>
+        </form>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}

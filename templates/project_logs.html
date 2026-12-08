@@ -1,0 +1,166 @@
+{% extends "layout.html" %}
+
+{% block title %}Live Logs · {{ project.name }} — DockDeck{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  <div>
+    <div class="flex flex-wrap items-center gap-2.5">
+      <h1 class="text-2xl font-bold tracking-tight text-zinc-900">{{ project.name }}</h1>
+      <span class="ledger-tag {{ container_status.css_class() }}">{{ container_status.label() }}</span>
+    </div>
+    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
+      Real-time container stdout/stderr streamed over Server-Sent Events via Docker Engine API.
+    </p>
+  </div>
+  <div class="flex items-center gap-2">
+    <span id="sse-status" class="ledger-tag ledger-tag-amber">Connecting...</span>
+  </div>
+</div>
+
+<!-- Project Sub-Navigation -->
+<div class="mt-5 max-w-full overflow-x-auto no-scrollbar">
+  <div class="segmented-track" data-segmented>
+    <div class="segmented-pill"></div>
+    <a href="/projects/{{ project.slug }}" class="segmented-item" data-active="false">Overview &amp; Routes</a>
+    <a href="/projects/{{ project.slug }}/env" class="segmented-item" data-active="false">Env Vars</a>
+    <a href="/projects/{{ project.slug }}/workflow" class="segmented-item" data-active="false">GitHub Workflow</a>
+    <a href="/projects/{{ project.slug }}/logs" class="segmented-item" data-active="true">Live Logs</a>
+  </div>
+</div>
+
+<!-- Controls Bar -->
+<div class="mt-5 surface-card p-3.5">
+  <div class="flex flex-col gap-2.5 md:flex-row md:items-center">
+    <input id="log-filter" type="search" placeholder="Filter log lines..." class="field-input w-full md:flex-1 font-mono text-xs" />
+
+    {% if containers.len() > 1 %}
+    <select id="container-select" class="w-full md:w-56 font-mono text-xs">
+      {% for (cid, cname) in containers %}
+      <option value="{{ cid }}">{{ cname }}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
+
+    <div class="grid grid-cols-3 gap-2 md:flex md:w-auto">
+      <button id="toggle-pause-btn" type="button" class="btn btn-secondary btn-sm w-full md:w-auto">Pause</button>
+      <button id="clear-logs-btn" type="button" class="btn btn-secondary btn-sm w-full md:w-auto">Clear</button>
+      <button id="download-logs-btn" type="button" class="btn btn-primary btn-sm w-full md:w-auto">Export .log</button>
+    </div>
+  </div>
+</div>
+
+<!-- Terminal Viewport -->
+<div class="mt-4 surface-card overflow-hidden border-zinc-800">
+  <div id="log-viewport" class="log-terminal h-[62vh] overflow-y-auto p-4 whitespace-pre-wrap break-words"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const slug = "{{ project.slug }}";
+  const viewport = document.getElementById("log-viewport");
+  const statusEl = document.getElementById("sse-status");
+  const filterInput = document.getElementById("log-filter");
+  const pauseBtn = document.getElementById("toggle-pause-btn");
+  const clearBtn = document.getElementById("clear-logs-btn");
+  const downloadBtn = document.getElementById("download-logs-btn");
+  const containerSelect = document.getElementById("container-select");
+
+  let paused = false;
+  let allLines = [];
+  let es = null;
+
+  function appendLine(text, isStatus) {
+    allLines.push(text);
+    if (allLines.length > 5000) allLines.shift();
+
+    if (paused) return;
+    const q = filterInput.value.trim().toLowerCase();
+    if (q && !text.toLowerCase().includes(q)) return;
+
+    const div = document.createElement("div");
+    if (isStatus) {
+      div.className = "text-amber-400";
+    } else if (text.startsWith("[stderr]")) {
+      div.className = "text-rose-300";
+    }
+    div.textContent = text;
+    viewport.appendChild(div);
+    viewport.scrollTop = viewport.scrollHeight;
+  }
+
+  function rerenderFiltered() {
+    viewport.innerHTML = "";
+    const q = filterInput.value.trim().toLowerCase();
+    const frag = document.createDocumentFragment();
+    for (const line of allLines) {
+      if (q && !line.toLowerCase().includes(q)) continue;
+      const div = document.createElement("div");
+      if (line.startsWith("[stderr]")) div.className = "text-rose-300";
+      div.textContent = line;
+      frag.appendChild(div);
+    }
+    viewport.appendChild(frag);
+    viewport.scrollTop = viewport.scrollHeight;
+  }
+
+  function connect() {
+    if (es) es.close();
+    const cid = containerSelect ? containerSelect.value : "";
+    const url = cid
+      ? `/api/projects/${slug}/logs/stream?container_id=${encodeURIComponent(cid)}`
+      : `/api/projects/${slug}/logs/stream`;
+
+    statusEl.className = "ledger-tag ledger-tag-amber";
+    statusEl.textContent = "Connecting...";
+
+    es = new EventSource(url);
+    es.onopen = () => {
+      statusEl.className = "ledger-tag ledger-tag-emerald";
+      statusEl.textContent = "Live Stream";
+    };
+    es.addEventListener("log", (evt) => appendLine(evt.data, false));
+    es.addEventListener("status", (evt) => appendLine(evt.data, true));
+    es.onerror = () => {
+      statusEl.className = "ledger-tag ledger-tag-crimson";
+      statusEl.textContent = "Reconnecting...";
+    };
+  }
+
+  pauseBtn.addEventListener("click", () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    if (!paused) rerenderFiltered();
+  });
+
+  clearBtn.addEventListener("click", () => {
+    allLines = [];
+    viewport.innerHTML = "";
+  });
+
+  filterInput.addEventListener("input", rerenderFiltered);
+
+  downloadBtn.addEventListener("click", () => {
+    const blob = new Blob([allLines.join("\n")], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${slug}-logs.log`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  if (containerSelect) {
+    containerSelect.addEventListener("change", () => {
+      allLines = [];
+      viewport.innerHTML = "";
+      connect();
+    });
+  }
+
+  connect();
+  window.addEventListener("beforeunload", () => { if (es) es.close(); });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,102 @@
+use chrono::Utc;
+use sqlx::{FromRow, SqlitePool};
+
+use crate::models::format_timestamp_short;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ActivityRow {
+    pub id: i64,
+    pub project_slug: String,
+    pub action: String,
+    pub actor: String,
+    pub summary: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityView {
+    #[allow(dead_code)]
+    pub id: i64,
+    pub project_slug: String,
+    pub action_label: String,
+    pub actor_label: String,
+    pub summary: String,
+    pub status_label: String,
+    pub status_class: String,
+    pub created_at: String,
+}
+
+pub async fn record_activity(
+    pool: &SqlitePool,
+    project_slug: &str,
+    action: &str,
+    actor: &str,
+    summary: &str,
+    status: &str,
+) {
+    let now = Utc::now().to_rfc3339();
+    let safe_status = match status {
+        "warn" | "error" => status,
+        _ => "ok",
+    };
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO activity_logs (project_slug, action, actor, summary, status, created_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "#,
+    )
+    .bind(project_slug)
+    .bind(action)
+    .bind(actor)
+    .bind(summary)
+    .bind(safe_status)
+    .bind(&now)
+    .execute(pool)
+    .await;
+}
+
+pub fn to_activity_view(row: ActivityRow) -> ActivityView {
+    let action_label = match row.action.as_str() {
+        "project_create" => "Project Created",
+        "project_update" => "Project Updated",
+        "project_delete" => "Project Deleted",
+        "deploy_start" => "Deploy Triggered",
+        "deploy_success" => "Deploy Succeeded",
+        "deploy_failed" => "Deploy Failed",
+        "container_start" => "Stack Started",
+        "container_stop" => "Stack Stopped",
+        "container_restart" => "Stack Restarted",
+        "env_update" => "Env Updated",
+        "env_import" => "Env Imported",
+        "env_delete" => "Env Deleted",
+        "settings_save" => "Settings Saved",
+        "webhook_rotate" => "Token Rotated",
+        _ => "System Event",
+    }
+    .to_string();
+
+    let actor_label = match row.actor.as_str() {
+        "webhook" => "GitHub Webhook",
+        "system" => "System",
+        _ => "Control Panel",
+    }
+    .to_string();
+
+    let (status_label, status_class) = match row.status.as_str() {
+        "error" => ("Failed", "ledger-tag-crimson"),
+        "warn" => ("Warning", "ledger-tag-amber"),
+        _ => ("Recorded", "ledger-tag-emerald"),
+    };
+
+    ActivityView {
+        id: row.id,
+        project_slug: row.project_slug,
+        action_label,
+        actor_label,
+        summary: row.summary,
+        status_label: status_label.to_string(),
+        status_class: status_class.to_string(),
+        created_at: format_timestamp_short(&row.created_at),
+    }
+}

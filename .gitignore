@@ -1,0 +1,11 @@
+/target
+/apps
+/.agents
+.env
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+Thumbs.db
+PRD.md
+prompt.md

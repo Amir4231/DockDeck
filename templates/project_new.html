@@ -1,0 +1,293 @@
+{% extends "layout.html" %}
+
+{% block title %}New Project — DockDeck{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+  <div>
+    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">Create Project</h1>
+    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
+      Register a new homelab stack under <span class="font-mono text-zinc-800">/srv/apps/&lt;slug&gt;</span> and bind subdomains under <span class="font-mono text-zinc-800">*.{{ base_domain }}</span>.
+    </p>
+  </div>
+  <a href="/" class="btn btn-secondary w-full sm:w-auto">Back to Overview</a>
+</div>
+
+{% if let Some(err) = error_message %}
+<div class="mt-4 rounded-[3px] border border-red-300 border-l-[3px] border-l-red-600 bg-red-50 px-4 py-3 text-sm text-red-900 shake-error">
+  {{ err }}
+</div>
+{% endif %}
+
+<!-- 1-Click Self-Hosted App Presets (skip GHCR for public tools) -->
+<div class="mt-5 surface-card p-4">
+  <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+    <div>
+      <div class="text-sm font-semibold text-zinc-900">Quick-Start Presets</div>
+      <p class="text-xs text-zinc-500">Prefill popular public self-hosted apps (no GHCR token needed) or start blank for your own GitHub repo.</p>
+    </div>
+  </div>
+  <div class="mt-3 flex flex-wrap gap-2">
+    <button type="button" data-preset="uptime-kuma" class="btn btn-secondary btn-sm">Uptime Kuma</button>
+    <button type="button" data-preset="vaultwarden" class="btn btn-secondary btn-sm">Vaultwarden</button>
+    <button type="button" data-preset="n8n" class="btn btn-secondary btn-sm">n8n Automation</button>
+    <button type="button" data-preset="stirling-pdf" class="btn btn-secondary btn-sm">Stirling-PDF</button>
+    <button type="button" data-preset="clear" class="btn btn-secondary btn-sm">Custom GitHub App</button>
+  </div>
+</div>
+
+<form id="project-create-form" method="POST" action="/projects/new" class="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">
+  <input type="hidden" name="routes_json" id="routes-json-input" value="[]" />
+
+  <!-- Left Column: Identity & Compose Mode -->
+  <div class="space-y-5 lg:col-span-7">
+    <section class="surface-card p-5 space-y-4">
+      <h2 class="text-base font-semibold text-zinc-900">Application Identity</h2>
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label for="project-name" class="block text-xs font-semibold text-zinc-700">Project Name</label>
+          <input id="project-name" name="name" type="text" required placeholder="KitarAI" class="field-input mt-1.5 w-full" />
+        </div>
+        <div>
+          <label for="project-slug" class="block text-xs font-semibold text-zinc-700">URL-Safe Slug</label>
+          <input id="project-slug" name="slug" type="text" required pattern="[a-z0-9-]+" placeholder="kitarai" class="field-input mt-1.5 w-full font-mono" />
+          <p class="mt-1 font-mono text-[11px] text-zinc-500">Lowercase letters, digits, hyphens. Path: /srv/apps/<span id="slug-preview">slug</span></p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label for="project-repo" class="block text-xs font-semibold text-zinc-700">GitHub Repository</label>
+          <input id="project-repo" name="repo_url" type="text" placeholder="owner/repo" class="field-input mt-1.5 w-full font-mono" />
+        </div>
+        <div>
+          <label for="project-image" class="block text-xs font-semibold text-zinc-700">Container Image Ref</label>
+          <input id="project-image" name="image_ref" type="text" placeholder="ghcr.io/owner/repo" class="field-input mt-1.5 w-full font-mono" />
+          <p class="mt-1 text-[11px] text-zinc-500">Defaults to <span class="font-mono">ghcr.io/&lt;owner&gt;/&lt;repo&gt;</span> when blank.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="surface-card p-5 space-y-4">
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <h2 class="text-base font-semibold text-zinc-900">Deployment Mode</h2>
+        <select id="compose-mode-select" name="compose_mode" class="w-full sm:w-52">
+          <option value="simple_image" selected>Simple Image (Auto Traefik)</option>
+          <option value="custom_compose">Custom Compose YAML</option>
+        </select>
+      </div>
+
+      <div id="simple-mode-note" class="surface-well p-3.5 text-xs text-zinc-700 space-y-1">
+        <div class="font-semibold text-zinc-900">Automatic Traefik v3 Generation</div>
+        <p>DockDeck writes <span class="font-mono">compose.yml</span> using <span class="font-mono">image: ${IMAGE_NAME}:${IMAGE_TAG:-latest}</span>, <span class="font-mono">env_file: .env</span>, <span class="font-mono">restart: unless-stopped</span>, and external network <span class="font-mono">proxy</span> with unique labels for every route.</p>
+      </div>
+
+      <div id="custom-compose-wrap" class="hidden">
+        <label for="custom-compose-yaml" class="block text-xs font-semibold text-zinc-700">Custom compose.yml</label>
+        <textarea id="custom-compose-yaml" name="custom_compose_yaml" rows="12" placeholder="services:&#10;  app:&#10;    image: ${IMAGE_NAME}:${IMAGE_TAG:-latest}&#10;    networks: [proxy]" class="field-input mt-1.5 w-full font-mono text-xs"></textarea>
+      </div>
+
+      <!-- Resource Limits (Memory & CPU) -->
+      <div class="border-t border-zinc-200 pt-4 space-y-3">
+        <div>
+          <h3 class="text-sm font-semibold text-zinc-900">Container Resource Limits (Optional)</h3>
+          <p class="text-xs text-zinc-500">Protect your ThinkPad from runaway containers. Leave blank for unlimited.</p>
+        </div>
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label for="new-mem-limit" class="block text-xs font-semibold text-zinc-700">Memory Limit (MB)</label>
+            <input id="new-mem-limit" name="memory_limit_mb" type="number" min="32" max="65536" placeholder="e.g. 512" class="field-input mt-1.5 w-full font-mono tabular-nums" />
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" onclick="document.getElementById('new-mem-limit').value='256'" class="btn btn-secondary btn-sm">256 MB</button>
+              <button type="button" onclick="document.getElementById('new-mem-limit').value='512'" class="btn btn-secondary btn-sm">512 MB</button>
+              <button type="button" onclick="document.getElementById('new-mem-limit').value='1024'" class="btn btn-secondary btn-sm">1 GB</button>
+              <button type="button" onclick="document.getElementById('new-mem-limit').value='2048'" class="btn btn-secondary btn-sm">2 GB</button>
+              <button type="button" onclick="document.getElementById('new-mem-limit').value=''" class="btn btn-secondary btn-sm">Unlimited</button>
+            </div>
+          </div>
+          <div>
+            <label for="new-cpu-limit" class="block text-xs font-semibold text-zinc-700">CPU Limit (Cores)</label>
+            <input id="new-cpu-limit" name="cpu_limit" type="text" placeholder="e.g. 1.0 or 0.5" class="field-input mt-1.5 w-full font-mono tabular-nums" />
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" onclick="document.getElementById('new-cpu-limit').value='0.5'" class="btn btn-secondary btn-sm">0.5</button>
+              <button type="button" onclick="document.getElementById('new-cpu-limit').value='1'" class="btn btn-secondary btn-sm">1.0</button>
+              <button type="button" onclick="document.getElementById('new-cpu-limit').value='2'" class="btn btn-secondary btn-sm">2.0</button>
+              <button type="button" onclick="document.getElementById('new-cpu-limit').value=''" class="btn btn-secondary btn-sm">Unlimited</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Right Column: Subdomain Routes -->
+  <div class="space-y-5 lg:col-span-5">
+    <section class="surface-card p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-zinc-900">Subdomain Routes</h2>
+          <p class="mt-0.5 text-xs text-zinc-500">Map one or more subdomains under <span class="font-mono">*.{{ base_domain }}</span>.</p>
+        </div>
+        <button id="add-route-btn" type="button" class="btn btn-secondary btn-sm">+ Add Route</button>
+      </div>
+
+      <div id="routes-list" class="space-y-3"></div>
+
+      <div class="pt-3 border-t border-zinc-200 flex flex-col sm:flex-row gap-2 sm:justify-end">
+        <a href="/" class="btn btn-secondary w-full sm:w-auto">Cancel</a>
+        <button id="create-submit-btn" type="submit" class="btn btn-primary w-full sm:w-auto">Create Project</button>
+      </div>
+    </section>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const baseDomain = "{{ base_domain }}";
+  const nameInput = document.getElementById("project-name");
+  const slugInput = document.getElementById("project-slug");
+  const slugPreview = document.getElementById("slug-preview");
+  const repoInput = document.getElementById("project-repo");
+  const imageInput = document.getElementById("project-image");
+  const modeSelect = document.getElementById("compose-mode-select");
+  const simpleNote = document.getElementById("simple-mode-note");
+  const customWrap = document.getElementById("custom-compose-wrap");
+  const routesList = document.getElementById("routes-list");
+  const routesJsonInput = document.getElementById("routes-json-input");
+  const addRouteBtn = document.getElementById("add-route-btn");
+  const form = document.getElementById("project-create-form");
+
+  let slugTouched = false;
+  let imageTouched = false;
+
+  slugInput.addEventListener("input", () => {
+    slugTouched = true;
+    slugPreview.textContent = slugInput.value || "slug";
+  });
+
+  nameInput.addEventListener("input", () => {
+    if (!slugTouched) {
+      const s = nameInput.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      slugInput.value = s;
+      slugPreview.textContent = s || "slug";
+    }
+  });
+
+  imageInput.addEventListener("input", () => { imageTouched = true; });
+  repoInput.addEventListener("input", () => {
+    if (!imageTouched) {
+      const clean = repoInput.value.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "");
+      if (clean.includes("/")) {
+        imageInput.value = "ghcr.io/" + clean.toLowerCase();
+      }
+    }
+  });
+
+  modeSelect.addEventListener("change", () => {
+    const isCustom = modeSelect.value === "custom_compose";
+    customWrap.classList.toggle("hidden", !isCustom);
+    simpleNote.classList.toggle("hidden", isCustom);
+  });
+
+  let routes = [{ subdomain: "", container_service: "web", internal_port: 8000 }];
+
+  function renderRoutes() {
+    routesList.innerHTML = "";
+    routes.forEach((r, idx) => {
+      const row = document.createElement("div");
+      row.className = "surface-well p-3 space-y-2.5";
+      row.innerHTML = `
+        <div class="flex items-center justify-between">
+          <span class="font-mono text-[11px] font-semibold text-zinc-600">Route #${idx + 1}</span>
+          ${routes.length > 1 ? `<button type="button" data-remove="${idx}" class="text-xs font-medium text-red-600 hover:text-red-800">Remove</button>` : ""}
+        </div>
+        <div>
+          <label class="block text-[11px] font-medium text-zinc-600">Subdomain</label>
+          <div class="mt-1 flex items-center">
+            <input type="text" data-field="subdomain" data-idx="${idx}" value="${r.subdomain}" required pattern="[a-z0-9-]+" placeholder="app" class="field-input w-full rounded-r-none font-mono text-xs" />
+            <span class="inline-flex items-center rounded-r-lg border border-l-0 border-zinc-300 bg-zinc-100 px-2.5 py-2 font-mono text-xs text-zinc-600 whitespace-nowrap">.${baseDomain}</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-600">Service Name</label>
+            <input type="text" data-field="container_service" data-idx="${idx}" value="${r.container_service}" required placeholder="web" class="field-input mt-1 w-full font-mono text-xs" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-600">Internal Port</label>
+            <input type="number" data-field="internal_port" data-idx="${idx}" value="${r.internal_port}" min="1" max="65535" required class="field-input mt-1 w-full font-mono text-xs tabular-nums" />
+          </div>
+        </div>
+      `;
+      routesList.appendChild(row);
+    });
+
+    routesList.querySelectorAll("[data-field]").forEach((el) => {
+      el.addEventListener("input", (e) => {
+        const i = Number(e.target.dataset.idx);
+        const f = e.target.dataset.field;
+        routes[i][f] = f === "internal_port" ? Number(e.target.value) : e.target.value;
+      });
+    });
+
+    routesList.querySelectorAll("[data-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        routes.splice(Number(btn.dataset.remove), 1);
+        renderRoutes();
+      });
+    });
+  }
+
+  addRouteBtn.addEventListener("click", () => {
+    routes.push({ subdomain: "", container_service: "web", internal_port: 8080 });
+    renderRoutes();
+  });
+
+  form.addEventListener("submit", () => {
+    routesJsonInput.value = JSON.stringify(routes);
+  });
+
+  const PRESETS = {
+    "uptime-kuma": { name: "Uptime Kuma", slug: "uptime-kuma", image: "louislam/uptime-kuma", sub: "status", svc: "web", port: 3001 },
+    "vaultwarden": { name: "Vaultwarden", slug: "vaultwarden", image: "vaultwarden/server", sub: "vault", svc: "web", port: 80 },
+    "n8n": { name: "n8n Automation", slug: "n8n", image: "docker.n8n.io/n8nio/n8n", sub: "n8n", svc: "web", port: 5678 },
+    "stirling-pdf": { name: "Stirling-PDF", slug: "stirling-pdf", image: "frooodle/s-pdf", sub: "pdf", svc: "web", port: 8080 },
+  };
+
+  document.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.preset;
+      if (key === "clear") {
+        nameInput.value = "";
+        slugInput.value = "";
+        slugPreview.textContent = "slug";
+        repoInput.value = "";
+        imageInput.value = "";
+        slugTouched = false;
+        imageTouched = false;
+        routes = [{ subdomain: "", container_service: "web", internal_port: 8000 }];
+        renderRoutes();
+        return;
+      }
+      const p = PRESETS[key];
+      if (!p) return;
+      nameInput.value = p.name;
+      slugInput.value = p.slug;
+      slugPreview.textContent = p.slug;
+      repoInput.value = "";
+      imageInput.value = p.image;
+      slugTouched = true;
+      imageTouched = true;
+      routes = [{ subdomain: p.sub, container_service: p.svc, internal_port: p.port }];
+      renderRoutes();
+      window.dockdeckToast(`Loaded ${p.name} preset`);
+    });
+  });
+
+  renderRoutes();
+})();
+</script>
+{% endblock %}

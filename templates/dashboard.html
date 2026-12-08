@@ -1,0 +1,85 @@
+{% extends "layout.html" %}
+
+{% block title %}Overview — DockDeck{% endblock %}
+
+{% block content %}
+<!-- Page Header -->
+<div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  <div>
+    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">Deployments</h1>
+    <p class="mt-1 hidden sm:block text-sm text-zinc-600">
+      Wildcard ingress active on <span class="font-mono text-zinc-800">*.{{ base_domain }}</span> via Traefik v3 and Cloudflare Tunnel.
+    </p>
+  </div>
+  <div class="flex items-center gap-2">
+    <a href="/settings" class="btn btn-secondary w-full sm:w-auto">Domain & Registry</a>
+    <a href="/projects/new" class="btn btn-primary w-full sm:w-auto">New Project</a>
+  </div>
+</div>
+
+<!-- KPI Strip (3-tier elevated cards with crisp 3px top accent rules) -->
+<div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+  <div class="surface-card border-t-[3px] border-t-[#14171D] p-4">
+    <div class="text-xs font-medium text-zinc-500">Total Projects</div>
+    <div class="mt-1.5 flex items-baseline justify-between">
+      <span class="font-mono text-2xl font-bold text-zinc-900 tabular-nums">{{ total_projects }}</span>
+      <span class="font-mono text-xs text-zinc-500">/srv/apps/*</span>
+    </div>
+  </div>
+  <div class="surface-card border-t-[3px] border-t-emerald-600 p-4">
+    <div class="text-xs font-medium text-zinc-500">Healthy Stacks</div>
+    <div class="mt-1.5 flex items-baseline justify-between">
+      <span class="font-mono text-2xl font-bold text-zinc-900 tabular-nums">{{ running_projects }}</span>
+      <span class="font-mono text-xs text-emerald-700 tabular-nums">{{ running_projects }} / {{ total_projects }}</span>
+    </div>
+  </div>
+  <div class="surface-card border-t-[3px] border-t-[#D92D20] p-4">
+    <div class="text-xs font-medium text-zinc-500">Needs Attention</div>
+    <div class="mt-1.5 flex items-baseline justify-between">
+      <span class="font-mono text-2xl font-bold text-zinc-900 tabular-nums">{{ degraded_or_failed }}</span>
+      <span class="font-mono text-xs text-zinc-500">Degraded / Failed</span>
+    </div>
+  </div>
+</div>
+
+<!-- Working Search, Status Filter & Natural Sort Bar -->
+<form id="dashboard-filters"
+      hx-get="/partials/projects"
+      hx-target="#projects-container"
+      hx-trigger="submit, change from:select, keyup changed delay:220ms from:#search-input"
+      class="mt-5 surface-card p-3.5">
+  <div class="flex flex-col gap-2.5 md:flex-row md:items-center">
+    <div class="relative w-full md:flex-1">
+      <input id="search-input"
+             type="search"
+             name="q"
+             value="{{ filter_q }}"
+             placeholder="Filter by name, slug, or subdomain..."
+             class="field-input w-full pl-9" />
+      <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    </div>
+
+    <div class="grid grid-cols-2 gap-2 md:flex md:w-auto">
+      <select name="status" aria-label="Filter by container status" class="w-full md:w-44">
+        <option value="all" {% if filter_status == "all" %}selected{% endif %}>All statuses</option>
+        <option value="running" {% if filter_status == "running" %}selected{% endif %}>Running</option>
+        <option value="degraded" {% if filter_status == "degraded" %}selected{% endif %}>Degraded</option>
+        <option value="stopped" {% if filter_status == "stopped" %}selected{% endif %}>Stopped</option>
+        <option value="not_deployed" {% if filter_status == "not_deployed" %}selected{% endif %}>Not deployed</option>
+      </select>
+
+      <select name="sort" aria-label="Sort projects" class="w-full md:w-44">
+        <option value="name_asc" {% if filter_sort == "name_asc" %}selected{% endif %}>Name (A–Z)</option>
+        <option value="name_desc" {% if filter_sort == "name_desc" %}selected{% endif %}>Name (Z–A)</option>
+        <option value="status" {% if filter_sort == "status" %}selected{% endif %}>Container status</option>
+        <option value="recent" {% if filter_sort == "recent" %}selected{% endif %}>Latest deploy</option>
+      </select>
+    </div>
+  </div>
+</form>
+
+<!-- Projects Table / Mobile Feed -->
+<div id="projects-container" class="mt-4">
+  {% include "partials/project_rows.html" %}
+</div>
+{% endblock %}

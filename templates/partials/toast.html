@@ -1,0 +1,8 @@
+<div data-toast-item class="pointer-events-auto flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm shadow-lg transition-opacity duration-200 {% if is_error %}bg-red-50 border-red-300 text-red-900{% else %}bg-[#14171d] border-zinc-700 text-white{% endif %}">
+  {% if is_error %}
+  <svg class="h-4 w-4 shrink-0 text-red-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+  {% else %}
+  <svg class="h-4 w-4 shrink-0 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path class="check-draw" d="M5 13l4 4L19 7"/></svg>
+  {% endif %}
+  <span>{{ message }}</span>
+</div>

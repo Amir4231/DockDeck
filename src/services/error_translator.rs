@@ -1,0 +1,58 @@
+/// Translates raw Docker, GHCR, and Compose errors into plain-English fix hints.
+pub fn translate_deploy_error(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+
+    if lower.contains("denied") && (lower.contains("ghcr.io") || lower.contains("unauthorized") || lower.contains("permission_denied")) {
+        return Some(
+            "GHCR authentication failed: either the package is private or your Personal Access Token is missing the `read:packages` scope. Go to Domain & Registry (/settings), update your GHCR username + PAT, and click Test GHCR Login.".into(),
+        );
+    }
+
+    if lower.contains("manifest unknown") || lower.contains("not found") && lower.contains("ghcr.io") {
+        return Some(
+            "Image tag not found in registry: verify the image name is all lowercase (e.g. `ghcr.io/owner/repo`) and that your GitHub Actions build workflow has pushed at least once.".into(),
+        );
+    }
+
+    if lower.contains("network proxy declared as external") || (lower.contains("network") && lower.contains("proxy") && lower.contains("not found")) {
+        return Some(
+            "External Docker network `proxy` does not exist yet. Create it once on your Debian server with: `docker network create proxy`.".into(),
+        );
+    }
+
+    if lower.contains("cannot connect to the docker daemon") || lower.contains("permission denied while trying to connect to the docker daemon") {
+        return Some(
+            "Docker daemon is unreachable or permission was denied on `/var/run/docker.sock`. Ensure Docker is running (`sudo systemctl start docker`) and user `amir` is in the `docker` group.".into(),
+        );
+    }
+
+    if lower.contains("no space left on device") {
+        return Some(
+            "The ThinkPad disk is full. Check `/telemetry` and reclaim space with `docker system prune -af`.".into(),
+        );
+    }
+
+    if lower.contains("port is already allocated") || lower.contains("address already in use") {
+        return Some(
+            "A host port conflict occurred. In Simple Image mode, Traefik routes traffic over the internal `proxy` network without binding host ports — check your custom compose YAML for duplicate `ports:` mappings.".into(),
+        );
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_translates_ghcr_denied_and_missing_network() {
+        let ghcr = translate_deploy_error("Error response from daemon: Head https://ghcr.io/v2/amir/app/manifests/latest: denied")
+            .expect("should translate ghcr denied");
+        assert!(ghcr.contains("read:packages"));
+
+        let net = translate_deploy_error("network proxy declared as external, but could not be found")
+            .expect("should translate missing proxy network");
+        assert!(net.contains("docker network create proxy"));
+    }
+}
