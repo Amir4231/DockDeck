@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod anomaly;
 pub mod auto_deploy;
 pub mod compose_gen;
 pub mod crypto;

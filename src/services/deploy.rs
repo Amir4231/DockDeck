@@ -222,13 +222,28 @@ impl DeployEngine {
             .get_setting("base_domain")
             .await?
             .unwrap_or_else(|| self.default_base_domain.clone());
+        let registry_host = self
+            .get_setting("registry_host")
+            .await?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "ghcr.io".to_string());
+        let proxy_network = self
+            .get_setting("proxy_network")
+            .await?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "proxy".to_string());
+        let traefik_entrypoint = self
+            .get_setting("traefik_entrypoint")
+            .await?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "web".to_string());
         let ghcr_user = self.get_setting("ghcr_username").await?;
         let ghcr_token = self.get_setting("ghcr_token").await?;
 
         if let (Some(user), Some(token)) = (ghcr_user.as_deref(), ghcr_token.as_deref()) {
             if !user.is_empty() && !token.is_empty() {
-                push_log(logs, tx, "==> Authenticating with ghcr.io...");
-                let login_out = self.docker.ghcr_login(user, token).await?;
+                push_log(logs, tx, &format!("==> Authenticating with {}...", registry_host));
+                let login_out = self.docker.registry_login(&registry_host, user, token).await?;
                 for line in login_out.lines() {
                     if !line.trim().is_empty() {
                         push_log(logs, tx, line.trim());
@@ -253,6 +268,8 @@ impl DeployEngine {
             let limits = ResourceLimits {
                 memory_limit_mb: project.memory_limit_mb,
                 cpu_limit: project.cpu_limit.clone(),
+                proxy_network,
+                traefik_entrypoint,
             };
             generate_simple_compose(&project.slug, &base_domain, &routes, &limits)
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?

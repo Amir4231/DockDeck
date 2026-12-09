@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod api;
+pub mod containers;
 pub mod dashboard;
 pub mod projects;
 pub mod settings;
@@ -38,6 +39,8 @@ pub fn build_router(state: AppState) -> Router {
         // Settings
         .route("/settings", get(settings::page).post(settings::save))
         .route("/settings/test-ghcr", post(settings::test_ghcr))
+        .route("/settings/create-network", post(settings::create_network))
+        .route("/settings/preflight", post(settings::preflight))
         // Projects CRUD & Tabs
         .route("/projects/new", get(projects::new_page).post(projects::create))
         .route("/projects/{slug}", get(projects::detail_page).post(projects::update))
@@ -54,6 +57,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{slug}/stop", post(projects::stop_stack))
         .route("/projects/{slug}/restart", post(projects::restart_stack))
         .route("/projects/{slug}/delete", post(projects::delete_project))
+        // Direct Host Container Controls (works for ALL containers, managed & unmanaged)
+        .route("/containers/{id}/start", post(containers::start))
+        .route("/containers/{id}/stop", post(containers::stop))
+        .route("/containers/{id}/restart", post(containers::restart))
+        .route("/containers/{id}/logs", get(containers::logs_page))
+        .route("/api/containers/{id}/logs/stream", get(containers::logs_stream))
         // API: Webhook & SSE live logs
         .route("/api/hooks/deploy/{slug}", post(api::webhook_deploy))
         .route("/api/projects/{slug}/logs/stream", get(api::logs_stream))
@@ -107,15 +116,25 @@ pub async fn load_global_settings(state: &AppState) -> Result<GlobalSettings, Ap
             .await?;
 
     let mut base_domain = state.config.default_base_domain.clone();
+    let mut registry_host = "ghcr.io".to_string();
     let mut ghcr_username = String::new();
     let mut ghcr_token_set = false;
+    let mut proxy_network = "proxy".to_string();
+    let mut traefik_entrypoint = "web".to_string();
+    let mut panel_tailscale_url = state.config.panel_tailscale_url.clone();
+    let mut node_display_name = String::new();
 
     for (k, blob) in rows {
         if let Ok(val) = state.crypto.decrypt(&blob) {
             match k.as_str() {
                 "base_domain" if !val.trim().is_empty() => base_domain = val,
+                "registry_host" if !val.trim().is_empty() => registry_host = val,
                 "ghcr_username" => ghcr_username = val,
                 "ghcr_token" => ghcr_token_set = !val.trim().is_empty(),
+                "proxy_network" if !val.trim().is_empty() => proxy_network = val,
+                "traefik_entrypoint" if !val.trim().is_empty() => traefik_entrypoint = val,
+                "panel_tailscale_url" if !val.trim().is_empty() => panel_tailscale_url = val,
+                "node_display_name" => node_display_name = val,
                 _ => {}
             }
         }
@@ -123,7 +142,12 @@ pub async fn load_global_settings(state: &AppState) -> Result<GlobalSettings, Ap
 
     Ok(GlobalSettings {
         base_domain,
+        registry_host,
         ghcr_username,
         ghcr_token_set,
+        proxy_network,
+        traefik_entrypoint,
+        panel_tailscale_url,
+        node_display_name,
     })
 }

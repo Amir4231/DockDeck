@@ -1,15 +1,22 @@
 {% extends "layout.html" %}
 
-{% block title %}Domain & Registry — DockDeck{% endblock %}
+{% block title %}Domain &amp; Registry — DockDeck{% endblock %}
 
 {% block content %}
-<div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+<div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
   <div>
-    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">Domain & Registry Settings</h1>
+    <h1 class="text-2xl font-bold tracking-tight text-zinc-900">Domain, Registry &amp; Ingress</h1>
     <p class="mt-1 hidden sm:block text-sm text-zinc-600">
-      Configure your wildcard Cloudflare Tunnel domain and encrypted GitHub Container Registry credentials.
+      Full control over wildcard DNS routing, container registry authentication, Traefik network wiring, and node identity.
     </p>
   </div>
+  <button type="button"
+          hx-post="/settings/preflight"
+          hx-target="#preflight-output"
+          hx-swap="innerHTML"
+          class="btn btn-secondary w-full sm:w-auto">
+    Run Preflight Check
+  </button>
 </div>
 
 {% if saved %}
@@ -20,83 +27,176 @@
 {% endif %}
 
 <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
-  <form method="POST" action="/settings" class="surface-card p-5 space-y-5 lg:col-span-7">
-    <div>
-      <h2 class="text-base font-semibold text-zinc-900">Wildcard Domain</h2>
-      <div class="mt-3">
-        <label for="base_domain" class="block text-xs font-semibold text-zinc-700">Base Domain</label>
-        <input id="base_domain" name="base_domain" type="text" required value="{{ settings.base_domain }}" placeholder="amirdevs.org" class="field-input mt-1.5 w-full font-mono" />
-        <p class="mt-1 text-xs text-zinc-500">All generated Traefik routers will target <span class="font-mono">*.{{ settings.base_domain }}</span>.</p>
-      </div>
-    </div>
+  <!-- Main Configuration Form (7 cols) -->
+  <form method="POST" action="/settings" class="space-y-5 lg:col-span-7">
+    <!-- Section 1: Domain & Node Identity -->
+    <section class="surface-card p-5 space-y-4">
+      <h2 class="text-base font-semibold text-zinc-900">Domain &amp; Node Identity</h2>
 
-    <div class="border-t border-zinc-200 pt-5">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-base font-semibold text-zinc-900">GitHub Container Registry (ghcr.io)</h2>
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label for="base_domain" class="block text-xs font-semibold text-zinc-700">Wildcard Base Domain</label>
+          <input id="base_domain" name="base_domain" type="text" required value="{{ settings.base_domain }}" placeholder="amirdevs.org" class="field-input mt-1.5 w-full font-mono" />
+          <p class="mt-1 text-[11px] text-zinc-500">Routes apps to <span class="font-mono">*.{{ settings.base_domain }}</span>.</p>
+        </div>
+
+        <div>
+          <label for="node_display_name" class="block text-xs font-semibold text-zinc-700">Node Display Name (Optional)</label>
+          <input id="node_display_name" name="node_display_name" type="text" value="{{ settings.node_display_name }}" placeholder="Auto: {{ detected_model }}" class="field-input mt-1.5 w-full" />
+          <p class="mt-1 text-[11px] text-zinc-500">Auto-detected hardware: <span class="font-mono text-zinc-700">{{ detected_model }}</span>.</p>
+        </div>
+      </div>
+
+      <div>
+        <label for="panel_tailscale_url" class="block text-xs font-semibold text-zinc-700">Panel URL (For Generated Webhooks)</label>
+        <input id="panel_tailscale_url" name="panel_tailscale_url" type="url" value="{{ settings.panel_tailscale_url }}" placeholder="http://cloud.amirdevs.org" class="field-input mt-1.5 w-full font-mono text-xs" />
+        <p class="mt-1 text-[11px] text-zinc-500">Used when generating GitHub Actions webhook endpoints (overrides <span class="font-mono">PANEL_TAILSCALE_URL</span> in <span class="font-mono">.env</span>).</p>
+      </div>
+    </section>
+
+    <!-- Section 2: Container Registry Auth -->
+    <section class="surface-card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-base font-semibold text-zinc-900">Container Registry Authentication</h2>
         {% if settings.ghcr_token_set %}
-        <span class="ledger-tag ledger-tag-emerald">PAT Configured</span>
+        <span class="ledger-tag ledger-tag-emerald">Token Encrypted</span>
         {% else %}
         <span class="ledger-tag ledger-tag-slate">Public Only</span>
         {% endif %}
       </div>
-      <p class="mt-1 text-xs text-zinc-500">
-        Required only for pulling private images. Stored with AES-256-GCM encryption in SQLite.
-      </p>
 
-      <div class="mt-3 space-y-4">
+      <div>
+        <label for="registry_host" class="block text-xs font-semibold text-zinc-700">Registry Host</label>
+        <input id="registry_host" name="registry_host" type="text" value="{{ settings.registry_host }}" placeholder="ghcr.io" class="field-input mt-1.5 w-full font-mono" />
+        <div class="mt-2 flex flex-wrap gap-1.5">
+          <button type="button" onclick="document.getElementById('registry_host').value='ghcr.io'" class="btn btn-secondary btn-sm">ghcr.io</button>
+          <button type="button" onclick="document.getElementById('registry_host').value='docker.io'" class="btn btn-secondary btn-sm">docker.io</button>
+          <button type="button" onclick="document.getElementById('registry_host').value='registry.gitlab.com'" class="btn btn-secondary btn-sm">registry.gitlab.com</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
-          <label for="ghcr_username" class="block text-xs font-semibold text-zinc-700">GHCR Username</label>
-          <input id="ghcr_username" name="ghcr_username" type="text" value="{{ settings.ghcr_username }}" placeholder="your-github-username" class="field-input mt-1.5 w-full font-mono" />
+          <label for="ghcr_username" class="block text-xs font-semibold text-zinc-700">Registry Username</label>
+          <input id="ghcr_username" name="ghcr_username" type="text" value="{{ settings.ghcr_username }}" placeholder="Amir4231" class="field-input mt-1.5 w-full font-mono" />
         </div>
 
         <div>
-          <label for="ghcr_token" class="block text-xs font-semibold text-zinc-700">Personal Access Token (read:packages)</label>
-          <input id="ghcr_token" name="ghcr_token" type="password" autocomplete="new-password" placeholder="{% if settings.ghcr_token_set %}Leave blank to keep existing encrypted token{% else %}ghp_...{% endif %}" class="field-input mt-1.5 w-full font-mono" />
+          <label for="ghcr_token" class="block text-xs font-semibold text-zinc-700">Access Token / PAT (read:packages)</label>
+          <input id="ghcr_token" name="ghcr_token" type="password" autocomplete="new-password" placeholder="{% if settings.ghcr_token_set %}Leave blank to keep stored token{% else %}ghp_...{% endif %}" class="field-input mt-1.5 w-full font-mono" />
         </div>
+      </div>
 
-        {% if settings.ghcr_token_set %}
-        <label class="inline-flex items-center gap-2 text-xs text-zinc-600 cursor-pointer">
-          <input type="checkbox" name="clear_ghcr_token" value="1" class="rounded border-zinc-300" />
-          <span>Remove stored GHCR token</span>
-        </label>
+      {% if settings.ghcr_token_set %}
+      <label class="inline-flex items-center gap-2 text-xs text-zinc-600 cursor-pointer">
+        <input type="checkbox" name="clear_ghcr_token" value="1" class="rounded border-zinc-300" />
+        <span>Remove stored registry token</span>
+      </label>
+      {% endif %}
+
+      <div id="ghcr-test-result"></div>
+    </section>
+
+    <!-- Section 3: Traefik v3 & Docker Network Wiring -->
+    <section class="surface-card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-base font-semibold text-zinc-900">Traefik v3 &amp; Docker Network</h2>
+        {% if network_exists %}
+        <span class="ledger-tag ledger-tag-emerald">Network Ready</span>
+        {% else %}
+        <span class="ledger-tag ledger-tag-amber">Network Not Found</span>
         {% endif %}
       </div>
-    </div>
 
-    <div id="ghcr-test-result"></div>
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label for="proxy_network" class="block text-xs font-semibold text-zinc-700">External Proxy Network</label>
+          <input id="proxy_network" name="proxy_network" type="text" value="{{ settings.proxy_network }}" placeholder="proxy" class="field-input mt-1.5 w-full font-mono" />
+          <p class="mt-1 text-[11px] text-zinc-500">Attached to every Simple Image <span class="font-mono">compose.yml</span>.</p>
+        </div>
 
-    <div class="border-t border-zinc-200 pt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-      <button type="button"
-              hx-post="/settings/test-ghcr"
-              hx-target="#ghcr-test-result"
-              hx-swap="innerHTML"
-              class="btn btn-secondary w-full sm:w-auto">
-        Test GHCR Login
-      </button>
-      <button type="submit" class="btn btn-primary w-full sm:w-auto">Save Settings</button>
-    </div>
+        <div>
+          <label for="traefik_entrypoint" class="block text-xs font-semibold text-zinc-700">Traefik Entrypoint</label>
+          <select id="traefik_entrypoint" name="traefik_entrypoint" class="mt-1.5 w-full font-mono text-xs">
+            <option value="web" {% if settings.traefik_entrypoint == "web" %}selected{% endif %}>web (HTTP · Cloudflare Tunnel)</option>
+            <option value="websecure" {% if settings.traefik_entrypoint == "websecure" %}selected{% endif %}>websecure (HTTPS · Traefik TLS)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="network-action-result"></div>
+
+      <div class="border-t border-zinc-200 pt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+        <div class="flex flex-col sm:flex-row gap-2">
+          <button type="button"
+                  hx-post="/settings/test-ghcr"
+                  hx-target="#ghcr-test-result"
+                  hx-swap="innerHTML"
+                  class="btn btn-secondary w-full sm:w-auto">
+            Test Registry Login
+          </button>
+          {% if !network_exists %}
+          <button type="button"
+                  hx-post="/settings/create-network"
+                  hx-target="#network-action-result"
+                  hx-swap="innerHTML"
+                  class="btn btn-secondary w-full sm:w-auto">
+            Create Network
+          </button>
+          {% endif %}
+        </div>
+        <button type="submit" class="btn btn-primary w-full sm:w-auto">Save All Settings</button>
+      </div>
+    </section>
   </form>
 
-  <!-- Right Column: GHCR Guide + Runtime Environment Summary -->
+  <!-- Right Column (5 cols): Live Preflight, GHCR Guide, Runtime Info -->
   <div class="space-y-5 lg:col-span-5">
-    <section class="surface-card border-t-[3px] border-t-[#14171D] p-5 space-y-3.5">
+    <section class="surface-card border-t-[3px] border-t-[#14171D] p-5 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-base font-semibold text-zinc-900">Infrastructure Preflight</h2>
+        <button type="button"
+                hx-post="/settings/preflight"
+                hx-target="#preflight-output"
+                hx-swap="innerHTML"
+                class="btn btn-secondary btn-sm">
+          Check Now
+        </button>
+      </div>
+      <div id="preflight-output" class="surface-well p-3 space-y-2 font-mono text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span>Detected Hardware</span>
+          <span class="font-semibold text-zinc-900">{{ detected_model }}</span>
+        </div>
+        <div class="flex items-center justify-between gap-2 border-t border-zinc-300/60 pt-2">
+          <span>Operating System</span>
+          <span class="font-semibold text-zinc-900">{{ telemetry.machine_os }}</span>
+        </div>
+        <div class="flex items-center justify-between gap-2 border-t border-zinc-300/60 pt-2">
+          <span>Listener Bind</span>
+          <span class="font-semibold text-zinc-900">{{ bind_addr }}</span>
+        </div>
+        <div class="flex items-center justify-between gap-2 border-t border-zinc-300/60 pt-2">
+          <span>Apps Root</span>
+          <span class="font-semibold text-zinc-900">{{ apps_dir }}</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="surface-card p-5 space-y-3.5">
       <h2 class="text-base font-semibold text-zinc-900">How GHCR Works (Quick Guide)</h2>
       <p class="text-xs leading-relaxed text-zinc-600">
-        Instead of compiling heavy apps on your ThinkPad, GitHub Actions builds your Docker image in the cloud and stores it in <strong>GitHub Container Registry (ghcr.io)</strong>. Your ThinkPad only downloads and runs the finished image.
+        GitHub Actions builds your Docker image in the cloud and stores it in <strong>ghcr.io</strong> so your homelab stays cool. One classic <span class="font-mono">read:packages</span> token grants pull access to <strong>all</strong> your private repos.
       </p>
 
       <div class="surface-well p-3.5 space-y-2.5 text-xs text-zinc-700">
         <div>
-          <div class="font-semibold text-zinc-900">1. Do I need a token?</div>
-          <p class="mt-0.5 text-zinc-600">Only if your repository or container package is <strong>private</strong>. Public GHCR images can be pulled without any token.</p>
+          <div class="font-semibold text-zinc-900">1. Public vs Private</div>
+          <p class="mt-0.5 text-zinc-600">Public images pull with no token. Private repos need one classic PAT with <span class="font-mono text-zinc-900">read:packages</span>.</p>
         </div>
         <div class="border-t border-zinc-300/60 pt-2.5">
-          <div class="font-semibold text-zinc-900">2. Create a read-only token (30 sec)</div>
-          <p class="mt-0.5 text-zinc-600">In GitHub, open <strong>Settings → Developer settings → Personal access tokens → Tokens (classic)</strong>, check only <span class="font-mono text-zinc-900">read:packages</span>, and paste the <span class="font-mono text-zinc-900">ghp_...</span> token on the left.</p>
-        </div>
-        <div class="border-t border-zinc-300/60 pt-2.5">
-          <div class="font-semibold text-zinc-900">3. Save &amp; Test</div>
-          <p class="mt-0.5 text-zinc-600">Click <strong>Save Settings</strong>, then click <strong>Test GHCR Login</strong> to verify Docker can authenticate with <span class="font-mono text-zinc-900">ghcr.io</span>.</p>
+          <div class="font-semibold text-zinc-900">2. Save &amp; Verify</div>
+          <p class="mt-0.5 text-zinc-600">Enter your username + PAT, click <strong>Save All Settings</strong>, then click <strong>Test Registry Login</strong>.</p>
         </div>
       </div>
 
@@ -106,26 +206,6 @@
          class="btn btn-secondary w-full">
         Open GitHub Token Generator (read:packages)
       </a>
-    </section>
-
-    <section class="surface-card p-5 space-y-3">
-      <h2 class="text-base font-semibold text-zinc-900">Node Configuration</h2>
-      <p class="text-xs text-zinc-500">Read-only parameters loaded from the systemd environment file.</p>
-
-      <div class="surface-well p-3.5 space-y-2.5 font-mono text-xs">
-        <div class="flex flex-col gap-0.5">
-          <span class="text-[11px] text-zinc-500">Listener Bind Address</span>
-          <span class="font-semibold text-zinc-900">{{ bind_addr }}</span>
-        </div>
-        <div class="flex flex-col gap-0.5 border-t border-zinc-300/60 pt-2">
-          <span class="text-[11px] text-zinc-500">Managed Apps Root</span>
-          <span class="font-semibold text-zinc-900">{{ apps_dir }}</span>
-        </div>
-        <div class="flex flex-col gap-0.5 border-t border-zinc-300/60 pt-2">
-          <span class="text-[11px] text-zinc-500">Tailscale Webhook Base URL</span>
-          <span class="font-semibold text-zinc-900 break-all">{{ panel_tailscale_url }}</span>
-        </div>
-      </div>
     </section>
   </div>
 </div>

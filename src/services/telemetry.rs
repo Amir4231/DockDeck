@@ -1,10 +1,136 @@
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use sysinfo::{Components, Disks, Networks, System};
 
 use crate::models::HostTelemetry;
+
+#[derive(Debug, Clone)]
+struct MachineIdentity {
+    model: String,
+    os_short: String,
+    badge: String,
+}
+
+static MACHINE_IDENTITY: OnceLock<MachineIdentity> = OnceLock::new();
+
+fn detect_machine_identity() -> &'static MachineIdentity {
+    MACHINE_IDENTITY.get_or_init(|| {
+        let model = detect_hardware_model()
+            .or_else(System::host_name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Homelab Node".to_string());
+
+        let os_name = System::name().unwrap_or_else(|| "Linux".to_string());
+        let os_ver = System::os_version().unwrap_or_default();
+        let os_short = if os_ver.is_empty() {
+            os_name
+        } else {
+            let major = os_ver.split('.').next().unwrap_or(&os_ver);
+            format!("{} {}", os_name, major)
+        };
+
+        let badge = compute_machine_badge(&model);
+        MachineIdentity {
+            model,
+            os_short,
+            badge,
+        }
+    })
+}
+
+fn detect_hardware_model() -> Option<String> {
+    // 1. Linux DMI sysfs (works on ThinkPads, laptops, bare-metal, and most VMs)
+    #[cfg(target_os = "linux")]
+    {
+        let read_dmi = |file: &str| -> Option<String> {
+            let s = fs::read_to_string(format!("/sys/devices/virtual/dmi/id/{}", file)).ok()?;
+            let t = s.trim();
+            if t.is_empty()
+                || t.eq_ignore_ascii_case("none")
+                || t.eq_ignore_ascii_case("to be filled by o.e.m.")
+                || t.eq_ignore_ascii_case("default string")
+                || t.eq_ignore_ascii_case("not specified")
+            {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        };
+
+        // On Lenovo ThinkPads, product_version holds "ThinkPad L490" while product_name holds the MTM code (e.g. "20Q5S00100")
+        if let Some(ver) = read_dmi("product_version") {
+            if ver.to_ascii_lowercase().contains("thinkpad")
+                || ver.to_ascii_lowercase().contains("ideapad")
+                || ver.to_ascii_lowercase().contains("legion")
+                || ver.to_ascii_lowercase().contains("loq")
+                || ver.len() >= 4
+            {
+                return Some(ver);
+            }
+        }
+        if let Some(name) = read_dmi("product_name") {
+            return Some(name);
+        }
+        if let Some(board) = read_dmi("board_name") {
+            return Some(board);
+        }
+    }
+
+    // 2. Windows registry BIOS SystemProductName (zero external crate, fast one-time lookup)
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(output) = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKLM\HARDWARE\DESCRIPTION\System\BIOS",
+                "/v",
+                "SystemProductName",
+            ])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for line in text.lines() {
+                if let Some((_, rhs)) = line.split_once("REG_SZ") {
+                    let val = rhs.trim();
+                    if !val.is_empty() && !val.eq_ignore_ascii_case("system product name") {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+pub fn compute_machine_badge(model: &str) -> String {
+    let words: Vec<&str> = model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() >= 2 {
+        // e.g. "ThinkPad L490" -> "L4", "LOQ 15IRX9" -> "LQ" or "L1"
+        let last = words[words.len() - 1];
+        if last.len() >= 2 && last.chars().any(|c| c.is_ascii_digit()) {
+            return last.chars().take(2).collect::<String>().to_ascii_uppercase();
+        }
+        let c1 = words[0].chars().next().unwrap_or('H');
+        let c2 = words[1].chars().next().unwrap_or('N');
+        return format!("{}{}", c1, c2).to_ascii_uppercase();
+    }
+    let clean: String = model
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(2)
+        .collect();
+    if clean.is_empty() {
+        "ND".to_string()
+    } else {
+        clean.to_ascii_uppercase()
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CoreUsage {
@@ -130,8 +256,12 @@ impl TelemetryService {
         };
 
         let (battery_percent, battery_status) = read_thinkpad_battery();
+        let ident = detect_machine_identity();
 
         HostTelemetry {
+            machine_model: ident.model.clone(),
+            machine_os: ident.os_short.clone(),
+            machine_badge: ident.badge.clone(),
             cpu_percent,
             ram_used_gb,
             ram_total_gb,
@@ -143,6 +273,26 @@ impl TelemetryService {
             battery_status,
             docker_connected,
         }
+    }
+
+    pub fn thermals_snapshot(&self) -> Vec<ThermalReading> {
+        let components = Components::new_with_refreshed_list();
+        let mut thermals: Vec<ThermalReading> = components
+            .iter()
+            .filter_map(|c| {
+                let temp = c.temperature()?;
+                if temp > 0.0 && temp < 150.0 {
+                    Some(ThermalReading {
+                        label: c.label().to_string(),
+                        temp_c: temp,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        thermals.truncate(8);
+        thermals
     }
 
     pub fn full_snapshot(

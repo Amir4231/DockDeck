@@ -3,126 +3,271 @@
 {% block title %}Overview — DockDeck{% endblock %}
 
 {% block content %}
-<!-- ThinkPad L490 Matte-Carbon Hardware Command Deck Hero -->
-<section class="command-deck-hero bg-[#14171D] border border-zinc-800 border-t-[3px] border-t-[#D92D20] rounded-xl p-4 sm:p-6 text-zinc-100">
-  <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+<!-- Mission Control Deck (aisle-inspired dark carbon operations console, zero 3D bloat) -->
+<section class="command-deck-hero bg-[#14171D] border border-zinc-800 border-t-[3px] border-t-[#D92D20] rounded-xl p-4 sm:p-5 text-zinc-100">
+  <!-- Deck Header Bar -->
+  <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-white/10 pb-4">
     <div class="min-w-0">
       <div class="flex flex-wrap items-center gap-2">
-        <h1 class="text-lg sm:text-2xl font-bold tracking-tight text-white">Homelab Command Deck</h1>
-        <span class="inline-flex items-center gap-1.5 rounded-[3px] border border-zinc-700 border-l-[3px] {% if telemetry.docker_connected %}border-l-emerald-500 text-emerald-300{% else %}border-l-amber-500 text-amber-300{% endif %} bg-white/5 px-2 py-0.5 font-mono text-[11px] whitespace-nowrap">
-          <span class="h-1.5 w-1.5 rounded-full {% if telemetry.docker_connected %}bg-emerald-400 live-dot{% else %}bg-amber-400{% endif %}"></span>
-          {% if telemetry.docker_connected %}Docker Active{% else %}Docker Offline{% endif %}
+        <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white">{{ telemetry.machine_model }} · Operations Deck</h1>
+        {% if anomalies.is_empty() %}
+        <span class="inline-flex items-center gap-1.5 rounded-[3px] border border-emerald-500/35 border-l-[3px] border-l-emerald-400 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400 live-dot"></span>
+          Operational
         </span>
+        {% else %}
+        <span class="inline-flex items-center gap-1.5 rounded-[3px] border border-red-500/40 border-l-[3px] border-l-[#D92D20] bg-red-500/15 px-2 py-0.5 font-mono text-[11px] text-red-200 tabular-nums">
+          <span class="h-1.5 w-1.5 rounded-full bg-[#D92D20] live-dot"></span>
+          {{ anomalies.len() }} Anomal{% if anomalies.len() == 1 %}y{% else %}ies{% endif %}
+        </span>
+        {% endif %}
       </div>
       <p class="mt-1 hidden sm:block text-xs text-zinc-400">
-        Wildcard ingress routing <span class="font-mono text-zinc-200">*.{{ base_domain }}</span> through Traefik v3 &amp; Cloudflare Tunnel.
+        Wildcard ingress <span class="font-mono text-zinc-200">*.{{ base_domain }}</span> · {{ running_projects }}/{{ total_projects }} managed projects · {{ host_running_containers }}/{{ host_total_containers }} host containers active.
       </p>
     </div>
 
-    <div class="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+    <div class="grid grid-cols-2 gap-2 sm:flex sm:items-center shrink-0">
       <a href="/telemetry" class="btn btn-sm bg-white/10 text-zinc-100 border border-white/15 hover:bg-white/15 w-full sm:w-auto">Full Telemetry</a>
       <a href="/projects/new" class="btn btn-danger btn-sm w-full sm:w-auto">+ New Project</a>
     </div>
   </div>
 
-  <!-- 4 Live Hardware & Fleet Gauges (2x2 compact grid on mobile, 4-col on xl) -->
-  <div class="mt-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
-    <!-- CPU Gauge + 1h Sparkline -->
-    <a href="/telemetry" class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 hover:bg-white/[0.08] transition-colors block min-w-0">
-      <div class="flex items-center justify-between gap-1.5">
-        <div class="min-w-0">
-          <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">HOST CPU</div>
-          <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">{{ "{:.1}"|format(telemetry.cpu_percent) }}%</div>
+  <!-- Two-Column Operations Grid (Left: Health Matrix + Dual Chart + Anomalies | Right: 2x2 Vitals + Live Host Containers) -->
+  <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+    <!-- Left Column (5 cols) -->
+    <div class="lg:col-span-5 flex flex-col gap-3.5 min-w-0">
+      <!-- Host Health Matrix (aisle Data Center card) -->
+      <div class="deck-well bg-white/[0.04] border border-white/10 rounded-lg p-3.5">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="font-mono text-[10px] tracking-wider text-zinc-400">HOST CONTAINERS</div>
+            <div class="mt-1 flex items-baseline gap-4">
+              <div>
+                <div class="font-mono text-2xl font-bold text-white tabular-nums">{{ host_total_containers }}</div>
+                <div class="text-[11px] text-zinc-400">Detected</div>
+              </div>
+              <div>
+                <div class="font-mono text-2xl font-bold text-emerald-400 tabular-nums">{{ "{:.0}"|format(host_health_percent) }}%</div>
+                <div class="text-[11px] text-zinc-400">Healthy</div>
+              </div>
+            </div>
+          </div>
+          <span class="font-mono text-[11px] text-zinc-400 tabular-nums">{{ running_projects }}/{{ total_projects }} managed</span>
         </div>
-        {% let cpu_offset = 100.53 - (telemetry.cpu_percent as f64 * 1.0053) %}
-        <svg class="h-9 w-9 sm:h-11 sm:w-11 -rotate-90 shrink-0" viewBox="0 0 40 40" aria-hidden="true">
-          <circle cx="20" cy="20" r="16" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.5"/>
-          <circle cx="20" cy="20" r="16" fill="none" stroke="{% if telemetry.cpu_percent >= 85.0 %}#D92D20{% else %}#E5E7EB{% endif %}" stroke-width="3.5" stroke-dasharray="100.53" stroke-dashoffset="{{ "{:.1}"|format(cpu_offset) }}" stroke-linecap="round" class="gauge-ring"/>
-        </svg>
-      </div>
-      {% if cpu_sparkline.sample_count > 1 %}
-      <svg viewBox="0 0 420 96" preserveAspectRatio="none" class="mt-2 h-5 sm:h-6 w-full block opacity-90">
-        <polyline points="{{ cpu_sparkline.polyline_points }}" fill="none" stroke="#D92D20" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
-      </svg>
-      {% else %}
-      <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-sm bg-white/10">
-        <div class="meter-fill h-full bg-[#D92D20]" style="width: {{ "{:.0}"|format(telemetry.cpu_percent) }}%"></div>
-      </div>
-      {% endif %}
-    </a>
 
-    <!-- Memory Gauge -->
-    <a href="/telemetry" class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 hover:bg-white/[0.08] transition-colors block min-w-0">
-      <div class="flex items-center justify-between gap-1.5">
-        <div class="min-w-0">
-          <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">MEMORY</div>
-          <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">{{ telemetry.ram_percent }}%</div>
+        <!-- Visual Health Matrix Pip Strip -->
+        <div class="mt-3 flex flex-wrap gap-1" title="Each block represents a Docker container on this host">
+          {% if host_containers.is_empty() %}
+            {% for _ in 0..12 %}
+            <span class="h-3.5 w-2 rounded-[2px] bg-white/10"></span>
+            {% endfor %}
+          {% else %}
+            {% for c in host_containers %}
+            <span title="{{ c.name }} ({{ c.state }})"
+                  class="h-3.5 w-2.5 rounded-[2px] {% if c.is_running %}bg-emerald-500{% else if c.state == "restarting" %}bg-[#D92D20]{% else %}bg-amber-400/80{% endif %}"></span>
+            {% endfor %}
+          {% endif %}
         </div>
-        {% let ram_offset = 100.53 - (telemetry.ram_percent as f64 * 1.0053) %}
-        <svg class="h-9 w-9 sm:h-11 sm:w-11 -rotate-90 shrink-0" viewBox="0 0 40 40" aria-hidden="true">
-          <circle cx="20" cy="20" r="16" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.5"/>
-          <circle cx="20" cy="20" r="16" fill="none" stroke="{% if telemetry.ram_percent >= 85 %}#D92D20{% else %}#10B981{% endif %}" stroke-width="3.5" stroke-dasharray="100.53" stroke-dashoffset="{{ "{:.1}"|format(ram_offset) }}" stroke-linecap="round" class="gauge-ring"/>
-        </svg>
-      </div>
-      <div class="mt-2 font-mono text-[10px] sm:text-[11px] text-zinc-400 tabular-nums truncate">{{ "{:.1}"|format(telemetry.ram_used_gb) }} / {{ "{:.1}"|format(telemetry.ram_total_gb) }} GB</div>
-    </a>
 
-    <!-- Primary Disk -->
-    <a href="/telemetry" class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 hover:bg-white/[0.08] transition-colors block min-w-0">
-      <div class="flex items-baseline justify-between gap-1">
-        <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">DISK FREE</div>
-        <span class="font-mono text-[10px] sm:text-xs font-semibold tabular-nums {% if telemetry.disk_used_percent >= 85 %}text-red-400{% else %}text-amber-300{% endif %}">{{ telemetry.disk_used_percent }}%</span>
+        <div class="mt-2.5 flex items-center gap-4 font-mono text-[11px] tabular-nums">
+          <span class="inline-flex items-center gap-1.5 text-zinc-300">
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+            {{ host_running_containers }} Running
+          </span>
+          <span class="inline-flex items-center gap-1.5 text-zinc-400">
+            <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+            {{ host_warn_containers }} Stopped / Attention
+          </span>
+        </div>
       </div>
-      <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">{{ "{:.1}"|format(telemetry.disk_free_gb) }} <span class="text-xs font-normal text-zinc-400">GB</span></div>
-      <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-sm bg-white/10">
-        <div class="meter-fill h-full {% if telemetry.disk_used_percent >= 90 %}bg-[#D92D20]{% else %}bg-amber-400{% endif %}" style="width: {{ telemetry.disk_used_percent }}%"></div>
-      </div>
-    </a>
 
-    <!-- Fleet & Battery Status -->
-    <div class="deck-well bg-white/[0.05] border border-white/10 rounded-lg p-3 sm:p-3.5 flex flex-col justify-between min-w-0">
-      <div class="flex items-start justify-between gap-1.5">
-        <div class="min-w-0">
-          <div class="font-mono text-[10px] sm:text-[11px] text-zinc-400">STACKS</div>
-          <div class="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">
-            {{ running_projects }}<span class="text-xs sm:text-sm font-normal text-zinc-400"> / {{ total_projects }}</span>
+      <!-- Dual-Line Compute Telemetry Chart (CPU & RAM 1h overlay) -->
+      <div class="deck-well bg-white/[0.04] border border-white/10 rounded-lg p-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-mono text-[10px] tracking-wider text-zinc-400">COMPUTE TREND (1H)</div>
+          <div class="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+            <span class="inline-flex items-center gap-1 text-zinc-200">
+              <span class="h-1.5 w-1.5 rounded-full bg-[#D92D20]"></span>CPU {{ cpu_sparkline.current_val }}
+            </span>
+            <span class="inline-flex items-center gap-1 text-zinc-200">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>RAM {{ ram_sparkline.current_val }}
+            </span>
           </div>
         </div>
-        {% if let Some(bat) = telemetry.battery_percent %}
-        <span class="rounded-[3px] border border-zinc-700 border-l-[3px] {% if *bat <= 20 %}border-l-red-500 text-red-300{% else %}border-l-emerald-500 text-emerald-300{% endif %} bg-white/5 px-1.5 py-0.5 font-mono text-[10px] tabular-nums shrink-0">
-          {{ bat }}%
-        </span>
+
+        {% if cpu_sparkline.sample_count > 1 %}
+        <div class="mt-2.5 rounded bg-black/25 border border-white/5 p-2">
+          <svg viewBox="0 0 420 96" preserveAspectRatio="none" class="h-24 w-full block">
+            <line x1="0" y1="24" x2="420" y2="24" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3" stroke-width="1"/>
+            <line x1="0" y1="48" x2="420" y2="48" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3" stroke-width="1"/>
+            <line x1="0" y1="72" x2="420" y2="72" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3" stroke-width="1"/>
+            <polygon points="{{ ram_sparkline.area_points }}" fill="rgba(16, 185, 129, 0.12)"/>
+            <polyline points="{{ ram_sparkline.polyline_points }}" fill="none" stroke="#10B981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+            <polyline points="{{ cpu_sparkline.polyline_points }}" fill="none" stroke="#D92D20" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+          </svg>
+        </div>
+        {% else %}
+        <div class="mt-2.5 rounded bg-black/25 border border-white/5 px-3 py-5 text-xs text-zinc-400 font-mono">
+          Collecting 30s baseline samples for anomaly &amp; trend chart...
+        </div>
         {% endif %}
       </div>
-      <div class="mt-2 flex items-center justify-between font-mono text-[10px] sm:text-[11px]">
-        <span class="{% if degraded_or_failed > 0 %}text-red-400 font-semibold{% else %}text-emerald-400{% endif %} tabular-nums truncate">
-          {% if degraded_or_failed > 0 %}{{ degraded_or_failed }} alert{% else %}Nominal{% endif %}
-        </span>
-        <span class="hidden sm:inline text-zinc-500">/srv/apps/*</span>
+
+      <!-- Anomaly Detection Panel -->
+      <div class="deck-well bg-white/[0.04] border border-white/10 rounded-lg p-3.5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="font-mono text-[10px] tracking-wider text-zinc-400">ANOMALY DETECTION</span>
+          <span class="font-mono text-[10px] text-zinc-500">Z-Score + Health</span>
+        </div>
+
+        {% if anomalies.is_empty() %}
+        <div class="rounded border border-emerald-500/25 border-l-[3px] border-l-emerald-400 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+          No anomalies detected. CPU, memory trend, storage, and containers are within baseline.
+        </div>
+        {% else %}
+        <div class="space-y-2">
+          {% for a in anomalies %}
+          <div class="rounded border {% if a.severity == "Critical" %}border-red-500/35 border-l-[#D92D20] bg-red-500/10{% else %}border-amber-500/35 border-l-amber-400 bg-amber-500/10{% endif %} border-l-[3px] px-3 py-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-white">{{ a.title }}</span>
+              {% if let Some(href) = a.action_href %}
+                {% if let Some(lbl) = a.action_label %}
+                <a href="{{ href }}" class="font-mono text-[11px] font-semibold text-zinc-200 hover:text-white underline shrink-0">{{ lbl }}</a>
+                {% endif %}
+              {% endif %}
+            </div>
+            <p class="mt-0.5 text-[11px] text-zinc-300 leading-snug">{{ a.detail }}</p>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Right Column (7 cols): 2x2 Vitals + All Host Containers Control List -->
+    <div class="lg:col-span-7 flex flex-col gap-3.5 min-w-0">
+      <!-- 2x2 Hardware Vitals Tiles -->
+      <div class="grid grid-cols-2 gap-2.5 sm:gap-3">
+        <a href="/telemetry" class="deck-well bg-white/[0.04] border border-white/10 rounded-lg p-3 hover:bg-white/[0.07] transition-colors flex items-center justify-between gap-2 min-w-0">
+          <div class="min-w-0">
+            <div class="font-mono text-[10px] text-zinc-400">CPU LOAD</div>
+            <div class="mt-0.5 font-mono text-xl sm:text-2xl font-bold text-white tabular-nums">{{ "{:.1}"|format(telemetry.cpu_percent) }}%</div>
+            <div class="mt-0.5 font-mono text-[10px] text-zinc-400 truncate">Peak {{ cpu_sparkline.max_val }}</div>
+          </div>
+          {% let cpu_offset = 100.53 - (telemetry.cpu_percent as f64 * 1.0053) %}
+          <svg class="h-10 w-10 sm:h-11 sm:w-11 -rotate-90 shrink-0" viewBox="0 0 40 40" aria-hidden="true">
+            <circle cx="20" cy="20" r="16" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.5"/>
+            <circle cx="20" cy="20" r="16" fill="none" stroke="{% if telemetry.cpu_percent >= 85.0 %}#D92D20{% else %}#E5E7EB{% endif %}" stroke-width="3.5" stroke-dasharray="100.53" stroke-dashoffset="{{ "{:.1}"|format(cpu_offset) }}" stroke-linecap="round" class="gauge-ring"/>
+          </svg>
+        </a>
+
+        <a href="/telemetry" class="deck-well bg-white/[0.04] border border-white/10 rounded-lg p-3 hover:bg-white/[0.07] transition-colors flex items-center justify-between gap-2 min-w-0">
+          <div class="min-w-0">
+            <div class="font-mono text-[10px] text-zinc-400">MEMORY</div>
+            <div class="mt-0.5 font-mono text-xl sm:text-2xl font-bold text-white tabular-nums">{{ telemetry.ram_percent }}%</div>
+            <div class="mt-0.5 font-mono text-[10px] text-zinc-400 tabular-nums truncate">{{ "{:.1}"|format(telemetry.ram_used_gb) }}/{{ "{:.1}"|format(telemetry.ram_total_gb) }} GB</div>
+          </div>
+          {% let ram_offset = 100.53 - (telemetry.ram_percent as f64 * 1.0053) %}
+          <svg class="h-10 w-10 sm:h-11 sm:w-11 -rotate-90 shrink-0" viewBox="0 0 40 40" aria-hidden="true">
+            <circle cx="20" cy="20" r="16" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.5"/>
+            <circle cx="20" cy="20" r="16" fill="none" stroke="{% if telemetry.ram_percent >= 85 %}#D92D20{% else %}#10B981{% endif %}" stroke-width="3.5" stroke-dasharray="100.53" stroke-dashoffset="{{ "{:.1}"|format(ram_offset) }}" stroke-linecap="round" class="gauge-ring"/>
+          </svg>
+        </a>
+
+        <a href="/telemetry" class="deck-well bg-white/[0.04] border border-white/10 rounded-lg p-3 hover:bg-white/[0.07] transition-colors min-w-0">
+          <div class="flex items-center justify-between gap-1">
+            <span class="font-mono text-[10px] text-zinc-400">DISK FREE</span>
+            <span class="font-mono text-[10px] font-semibold tabular-nums {% if telemetry.disk_used_percent >= 85 %}text-red-400{% else %}text-amber-300{% endif %}">{{ telemetry.disk_used_percent }}% used</span>
+          </div>
+          <div class="mt-0.5 font-mono text-xl sm:text-2xl font-bold text-white tabular-nums">{{ "{:.1}"|format(telemetry.disk_free_gb) }} <span class="text-xs font-normal text-zinc-400">GB</span></div>
+          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-sm bg-white/10">
+            <div class="meter-fill h-full {% if telemetry.disk_used_percent >= 90 %}bg-[#D92D20]{% else %}bg-amber-400{% endif %}" style="width: {{ telemetry.disk_used_percent }}%"></div>
+          </div>
+        </a>
+
+        <div class="deck-well bg-white/[0.04] border border-white/10 rounded-lg p-3 min-w-0">
+          <div class="flex items-center justify-between gap-1">
+            <span class="font-mono text-[10px] text-zinc-400">THERMAL / POWER</span>
+            {% if let Some(bat) = telemetry.battery_percent %}
+            <span class="font-mono text-[10px] font-semibold tabular-nums {% if *bat <= 20 %}text-red-400{% else %}text-emerald-400{% endif %}">BAT0 {{ bat }}%</span>
+            {% endif %}
+          </div>
+          <div class="mt-0.5 font-mono text-xl sm:text-2xl font-bold text-white tabular-nums">
+            {% if let Some(temp) = peak_temp_c %}
+              {{ "{:.1}"|format(temp) }}°C
+            {% else %}
+              Nominal
+            {% endif %}
+          </div>
+          <div class="mt-0.5 font-mono text-[10px] text-zinc-400 truncate">
+            {% if let Some(st) = telemetry.battery_status %}{{ st }}{% else %}AC / Host Sensors{% endif %}
+          </div>
+        </div>
+      </div>
+
+      <!-- All Host Containers Control List (aisle Servers panel — shows & controls EVERY container on the ThinkPad) -->
+      <div class="deck-well bg-white/[0.04] border border-white/10 rounded-lg overflow-hidden flex-1 flex flex-col">
+        <div class="border-b border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-semibold text-white">Live Host Containers</div>
+            <div class="font-mono text-[10px] text-zinc-400">Direct control over all DockDeck &amp; pre-existing Docker containers</div>
+          </div>
+          <span class="font-mono text-[11px] text-zinc-400 tabular-nums shrink-0">{{ host_containers.len() }} total</span>
+        </div>
+
+        {% if host_containers.is_empty() %}
+        <div class="p-4 text-xs text-zinc-400 font-mono">
+          No Docker containers detected on this host yet. Deploy a project below or start Docker Engine.
+        </div>
+        {% else %}
+        <div class="divide-y divide-white/[0.07] max-h-64 overflow-y-auto no-scrollbar">
+          {% for c in host_containers %}
+          <div class="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-white/[0.03] transition-colors">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="h-1.5 w-1.5 rounded-full shrink-0 {% if c.is_running %}bg-emerald-400{% else if c.state == "restarting" %}bg-[#D92D20]{% else %}bg-zinc-500{% endif %}"></span>
+                <span class="font-mono text-xs font-semibold text-white truncate">{{ c.name }}</span>
+                {% if c.is_managed %}
+                <span class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300 shrink-0">Managed</span>
+                {% else %}
+                <span class="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 font-mono text-[9px] text-amber-200 shrink-0">Host</span>
+                {% endif %}
+              </div>
+              <div class="mt-1 flex items-center gap-3 font-mono text-[10px] text-zinc-400 tabular-nums">
+                {% if c.is_running %}
+                <span>CPU {{ "{:.1}"|format(c.cpu_percent) }}%</span>
+                <span>RAM {{ "{:.0}"|format(c.mem_used_mb) }} MB</span>
+                <span class="hidden sm:inline-block w-16 h-1.5 rounded-sm bg-white/10 overflow-hidden align-middle">
+                  <span class="block h-full {% if c.mem_percent >= 80 %}bg-[#D92D20]{% else %}bg-emerald-400{% endif %}" style="width: {{ c.mem_percent }}%"></span>
+                </span>
+                {% else %}
+                <span class="truncate">{{ c.status_text }}</span>
+                {% endif %}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1.5 sm:flex sm:items-center shrink-0">
+              {% if c.is_running %}
+              <button type="button" hx-post="/containers/{{ c.id }}/restart" hx-target="#toast-host" hx-swap="beforeend" class="rounded border border-white/15 bg-white/5 hover:bg-white/15 px-2 py-1 font-mono text-[10px] text-zinc-200">Restart</button>
+              <button type="button" hx-post="/containers/{{ c.id }}/stop" hx-target="#toast-host" hx-swap="beforeend" class="rounded border border-white/15 bg-white/5 hover:bg-red-500/25 px-2 py-1 font-mono text-[10px] text-zinc-200">Stop</button>
+              {% else %}
+              <button type="button" hx-post="/containers/{{ c.id }}/start" hx-target="#toast-host" hx-swap="beforeend" class="rounded border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-2 py-1 font-mono text-[10px] text-emerald-200 col-span-2 sm:col-span-1">Start</button>
+              {% endif %}
+              <a href="/containers/{{ c.id }}/logs" class="rounded border border-white/15 bg-white/5 hover:bg-white/15 px-2 py-1 font-mono text-[10px] text-zinc-200 text-center">Logs</a>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
       </div>
     </div>
   </div>
 </section>
 
-<!-- Active Node Alerts (only rendered when triggered) -->
-{% if !alerts.is_empty() %}
-<div class="mt-4 space-y-2">
-  {% for a in alerts %}
-  <div class="surface-card border-l-[3px] {% if a.severity_label == "Critical" %}border-l-[#D92D20] bg-red-50/70{% else %}border-l-amber-600 bg-amber-50/70{% endif %} px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-    <div class="flex flex-wrap items-center gap-2">
-      <span class="ledger-tag {{ a.severity_class }}">{{ a.severity_label }}</span>
-      <span class="text-xs font-semibold text-zinc-900">{{ a.title }}</span>
-      <span class="text-xs text-zinc-600">— {{ a.detail }}</span>
-    </div>
-    <a href="/telemetry" class="font-mono text-xs font-semibold text-zinc-800 hover:text-[#D92D20] shrink-0">Inspect →</a>
-  </div>
-  {% endfor %}
-</div>
-{% endif %}
-
-<!-- Main Operational Split Grid: Projects Fleet (9 cols) + Live Activity Rail (3 cols) -->
+<!-- Main Operational Split Grid: Managed Projects Fleet (9 cols) + Live Activity Rail (3 cols) -->
 <div class="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-12">
-  <div class="xl:col-span-9 space-y-4">
+  <div class="xl:col-span-9 space-y-4 min-w-0">
     <!-- Working Search, Status Filter & Natural Sort Bar -->
     <form id="dashboard-filters"
           hx-get="/partials/projects"
@@ -135,7 +280,7 @@
                  type="search"
                  name="q"
                  value="{{ filter_q }}"
-                 placeholder="Filter by name, slug, or subdomain..."
+                 placeholder="Filter managed projects by name, slug, or subdomain..."
                  class="field-input w-full pl-9" />
           <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         </div>
@@ -170,7 +315,7 @@
   </div>
 
   <!-- Right Operational Rail: Recent Activity & Node Quick Links -->
-  <aside class="xl:col-span-3 space-y-4">
+  <aside class="xl:col-span-3 space-y-4 min-w-0">
     <section class="surface-card overflow-hidden">
       <div class="border-b border-zinc-200/80 px-4 py-3 flex items-center justify-between">
         <h2 class="text-sm font-semibold text-zinc-900">Recent Activity</h2>
@@ -179,7 +324,7 @@
 
       {% if recent_events.is_empty() %}
       <div class="p-4 text-xs text-zinc-500">
-        Activity events will appear here as you create projects, deploy images, or update settings.
+        Activity events will appear here as you deploy images, control containers, or update settings.
       </div>
       {% else %}
       <div class="divide-y divide-zinc-200/80">

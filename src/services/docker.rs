@@ -1,17 +1,37 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use bollard::Docker;
-use bollard::container::{ListContainersOptions, LogOutput, LogsOptions, StatsOptions};
+use bollard::container::{
+    ListContainersOptions, LogOutput, LogsOptions, RestartContainerOptions, StartContainerOptions,
+    StatsOptions, StopContainerOptions,
+};
 use futures_util::{Stream, StreamExt};
+use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::models::ContainerHealth;
 use crate::services::auto_deploy::normalize_tagged_image;
 use crate::services::telemetry::ContainerComputeStat;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostContainerInfo {
+    pub id: String,
+    pub short_id: String,
+    pub name: String,
+    pub image: String,
+    pub project_slug: String,
+    pub state: String,
+    pub status_text: String,
+    pub is_running: bool,
+    pub is_managed: bool,
+    pub cpu_percent: f64,
+    pub mem_used_mb: f64,
+    pub mem_percent: u8,
+}
 
 #[derive(Debug, Clone)]
 pub struct ProjectContainerSummary {
@@ -185,10 +205,15 @@ impl DockerService {
         Ok(Box::pin(stream))
     }
 
-    /// Authenticates Docker CLI with ghcr.io using stdin (token never exposed in argv or logs).
-    pub async fn ghcr_login(&self, username: &str, token: &str) -> Result<String> {
+    /// Authenticates Docker CLI with a container registry (e.g., ghcr.io, docker.io) using stdin.
+    pub async fn registry_login(&self, registry: &str, username: &str, token: &str) -> Result<String> {
+        let host = if registry.trim().is_empty() {
+            "ghcr.io"
+        } else {
+            registry.trim()
+        };
         let mut child = Command::new("docker")
-            .args(["login", "ghcr.io", "-u", username, "--password-stdin"])
+            .args(["login", host, "-u", username, "--password-stdin"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -199,7 +224,7 @@ impl DockerService {
             stdin
                 .write_all(token.as_bytes())
                 .await
-                .context("Failed to write GHCR token to stdin")?;
+                .context("Failed to write registry token to stdin")?;
             stdin.shutdown().await.ok();
         }
 
@@ -210,9 +235,37 @@ impl DockerService {
             String::from_utf8_lossy(&output.stderr)
         );
         if !output.status.success() {
-            bail!("docker login ghcr.io failed: {}", combined.trim());
+            bail!("docker login {} failed: {}", host, combined.trim());
         }
         Ok(combined)
+    }
+
+    pub async fn ghcr_login(&self, username: &str, token: &str) -> Result<String> {
+        self.registry_login("ghcr.io", username, token).await
+    }
+
+    pub async fn network_exists(&self, network_name: &str) -> bool {
+        let Some(ref client) = self.client else {
+            return false;
+        };
+        client.inspect_network::<String>(network_name, None).await.is_ok()
+    }
+
+    pub async fn create_network(&self, network_name: &str) -> Result<()> {
+        let output = Command::new("docker")
+            .args(["network", "create", network_name])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .context("Failed to execute `docker network create`")?;
+        if !output.status.success() {
+            bail!(
+                "docker network create failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
     }
 
     /// Runs a `docker compose` subcommand in the project's directory and returns combined output.
@@ -368,5 +421,169 @@ impl DockerService {
         });
 
         (true, results)
+    }
+
+    /// Lists ALL Docker containers on the host (managed by DockDeck + pre-existing/unmanaged),
+    /// with live CPU/RAM stats for running containers so nothing on the ThinkPad is invisible.
+    pub async fn list_all_host_containers(
+        &self,
+        managed_slugs: &HashSet<String>,
+    ) -> (bool, Vec<HostContainerInfo>) {
+        let Some(ref client) = self.client else {
+            return (false, Vec::new());
+        };
+
+        let opts = ListContainersOptions::<String> {
+            all: true,
+            ..Default::default()
+        };
+
+        let Ok(containers) = client.list_containers(Some(opts)).await else {
+            return (false, Vec::new());
+        };
+
+        let mut list = Vec::with_capacity(containers.len());
+        for c in containers {
+            let id = c.id.unwrap_or_default();
+            let short_id: String = id.chars().take(12).collect();
+            let name = c
+                .names
+                .and_then(|mut n| n.pop())
+                .unwrap_or_else(|| short_id.clone())
+                .trim_start_matches('/')
+                .to_string();
+            let image = c.image.unwrap_or_else(|| "unknown".to_string());
+            let labels = c.labels.unwrap_or_default();
+            let project_slug = labels
+                .get("dockdeck.project")
+                .or_else(|| labels.get("com.docker.compose.project"))
+                .cloned()
+                .unwrap_or_default();
+            let state = c.state.unwrap_or_else(|| "unknown".to_string());
+            let status_text = c.status.unwrap_or_else(|| state.clone());
+            let is_running = state.eq_ignore_ascii_case("running");
+            let is_managed = !project_slug.is_empty() && managed_slugs.contains(&project_slug);
+
+            let (mut cpu_percent, mut mem_used_mb, mut mem_percent) = (0.0, 0.0, 0u8);
+            if is_running && !id.is_empty() {
+                let stats_opts = StatsOptions {
+                    stream: false,
+                    one_shot: true,
+                };
+                if let Some(Ok(st)) = client.stats(&id, Some(stats_opts)).next().await {
+                    let cpu_delta = st
+                        .cpu_stats
+                        .cpu_usage
+                        .total_usage
+                        .saturating_sub(st.precpu_stats.cpu_usage.total_usage) as f64;
+                    let sys_delta = st
+                        .cpu_stats
+                        .system_cpu_usage
+                        .unwrap_or(0)
+                        .saturating_sub(st.precpu_stats.system_cpu_usage.unwrap_or(0)) as f64;
+                    let online_cpus = st.cpu_stats.online_cpus.unwrap_or(1).max(1) as f64;
+                    if sys_delta > 0.0 && cpu_delta > 0.0 {
+                        cpu_percent = (cpu_delta / sys_delta) * online_cpus * 100.0;
+                    }
+                    let mem_usage = st.memory_stats.usage.unwrap_or(0) as f64;
+                    let mem_limit = st.memory_stats.limit.unwrap_or(1).max(1) as f64;
+                    mem_used_mb = mem_usage / 1_048_576.0;
+                    mem_percent = ((mem_usage / mem_limit) * 100.0).round().clamp(0.0, 100.0) as u8;
+                }
+            }
+
+            list.push(HostContainerInfo {
+                id,
+                short_id,
+                name,
+                image,
+                project_slug,
+                state,
+                status_text,
+                is_running,
+                is_managed,
+                cpu_percent,
+                mem_used_mb,
+                mem_percent,
+            });
+        }
+
+        list.sort_by(|a, b| {
+            b.is_running
+                .cmp(&a.is_running)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+
+        (true, list)
+    }
+
+    pub async fn start_container(&self, container_id: &str) -> Result<()> {
+        let Some(ref client) = self.client else {
+            bail!("Docker daemon is not reachable");
+        };
+        client
+            .start_container(container_id, None::<StartContainerOptions<String>>)
+            .await
+            .context("Failed to start container")
+    }
+
+    pub async fn stop_container(&self, container_id: &str) -> Result<()> {
+        let Some(ref client) = self.client else {
+            bail!("Docker daemon is not reachable");
+        };
+        client
+            .stop_container(container_id, Some(StopContainerOptions { t: 10 }))
+            .await
+            .context("Failed to stop container")
+    }
+
+    pub async fn restart_container(&self, container_id: &str) -> Result<()> {
+        let Some(ref client) = self.client else {
+            bail!("Docker daemon is not reachable");
+        };
+        client
+            .restart_container(container_id, Some(RestartContainerOptions { t: 10 }))
+            .await
+            .context("Failed to restart container")
+    }
+
+    pub async fn stream_container_logs_by_id(
+        &self,
+        container_id: &str,
+    ) -> Result<std::pin::Pin<Box<dyn Stream<Item = String> + Send>>> {
+        let Some(ref client) = self.client else {
+            bail!("Docker daemon is not reachable on /var/run/docker.sock");
+        };
+
+        let opts = LogsOptions::<String> {
+            follow: true,
+            stdout: true,
+            stderr: true,
+            tail: "200".to_string(),
+            timestamps: true,
+            ..Default::default()
+        };
+
+        let stream = client.logs(container_id, Some(opts)).map(|item| match item {
+            Ok(LogOutput::StdOut { message }) | Ok(LogOutput::Console { message }) => {
+                String::from_utf8_lossy(&message)
+                    .trim_end_matches(&['\r', '\n'][..])
+                    .to_string()
+            }
+            Ok(LogOutput::StdErr { message }) => {
+                format!(
+                    "[stderr] {}",
+                    String::from_utf8_lossy(&message).trim_end_matches(&['\r', '\n'][..])
+                )
+            }
+            Ok(LogOutput::StdIn { message }) => {
+                String::from_utf8_lossy(&message)
+                    .trim_end_matches(&['\r', '\n'][..])
+                    .to_string()
+            }
+            Err(e) => format!("[stream error] {}", e),
+        });
+
+        Ok(Box::pin(stream))
     }
 }

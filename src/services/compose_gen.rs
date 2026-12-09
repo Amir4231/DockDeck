@@ -6,10 +6,23 @@ use crate::services::validation::{
     validate_base_domain, validate_port, validate_service_name, validate_slug, validate_subdomain,
 };
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ResourceLimits {
     pub memory_limit_mb: Option<i64>,
     pub cpu_limit: String,
+    pub proxy_network: String,
+    pub traefik_entrypoint: String,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            memory_limit_mb: None,
+            cpu_limit: String::new(),
+            proxy_network: "proxy".to_string(),
+            traefik_entrypoint: "web".to_string(),
+        }
+    }
 }
 
 /// Generates a Traefik v3 compatible `compose.yml` for `Simple Image` mode.
@@ -45,6 +58,16 @@ pub fn generate_simple_compose(
     }
 
     let domain = base_domain.trim().to_ascii_lowercase();
+    let net_name = if limits.proxy_network.trim().is_empty() {
+        "proxy"
+    } else {
+        limits.proxy_network.trim()
+    };
+    let entrypoint = if limits.traefik_entrypoint.trim().is_empty() {
+        "web"
+    } else {
+        limits.traefik_entrypoint.trim()
+    };
     let mut yaml = String::new();
     yaml.push_str("# Managed by DockDeck — do not edit manually in Simple Image mode.\n");
     yaml.push_str("services:\n");
@@ -66,10 +89,10 @@ pub fn generate_simple_compose(
             yaml.push_str(&format!("    cpus: {}\n", limits.cpu_limit.trim()));
         }
         yaml.push_str("    networks:\n");
-        yaml.push_str("      - proxy\n");
+        yaml.push_str(&format!("      - {}\n", net_name));
         yaml.push_str("    labels:\n");
         yaml.push_str("      - \"traefik.enable=true\"\n");
-        yaml.push_str("      - \"traefik.docker.network=proxy\"\n");
+        yaml.push_str(&format!("      - \"traefik.docker.network={}\"\n", net_name));
         yaml.push_str(&format!("      - \"dockdeck.project={}\"\n", slug));
 
         for route in svc_routes {
@@ -80,7 +103,7 @@ pub fn generate_simple_compose(
                 "      - \"traefik.http.routers.{router_id}.rule=Host(`{fqdn}`)\"\n"
             ));
             yaml.push_str(&format!(
-                "      - \"traefik.http.routers.{router_id}.entrypoints=web\"\n"
+                "      - \"traefik.http.routers.{router_id}.entrypoints={entrypoint}\"\n"
             ));
             yaml.push_str(&format!(
                 "      - \"traefik.http.routers.{router_id}.service={router_id}\"\n"
@@ -93,7 +116,7 @@ pub fn generate_simple_compose(
     }
 
     yaml.push_str("\nnetworks:\n");
-    yaml.push_str("  proxy:\n");
+    yaml.push_str(&format!("  {}:\n", net_name));
     yaml.push_str("    external: true\n");
 
     Ok(yaml)
@@ -123,6 +146,7 @@ mod tests {
         let limits = ResourceLimits {
             memory_limit_mb: Some(512),
             cpu_limit: "1.5".to_string(),
+            ..Default::default()
         };
         let out = generate_simple_compose("kitarai", "amirdevs.org", &routes, &limits).unwrap();
 

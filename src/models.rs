@@ -64,8 +64,13 @@ pub struct Deployment {
 #[derive(Debug, Clone, Serialize)]
 pub struct GlobalSettings {
     pub base_domain: String,
+    pub registry_host: String,
     pub ghcr_username: String,
     pub ghcr_token_set: bool,
+    pub proxy_network: String,
+    pub traefik_entrypoint: String,
+    pub panel_tailscale_url: String,
+    pub node_display_name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +81,9 @@ pub struct SidebarProject {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HostTelemetry {
+    pub machine_model: String,
+    pub machine_os: String,
+    pub machine_badge: String,
     pub cpu_percent: f32,
     pub ram_used_gb: f64,
     pub ram_total_gb: f64,

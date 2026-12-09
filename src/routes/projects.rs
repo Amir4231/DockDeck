@@ -334,6 +334,8 @@ pub async fn detail_page(
         let limits = ResourceLimits {
             memory_limit_mb: project.memory_limit_mb,
             cpu_limit: project.cpu_limit.clone(),
+            proxy_network: settings.proxy_network.clone(),
+            traefik_entrypoint: settings.traefik_entrypoint.clone(),
         };
         generate_simple_compose(&project.slug, &settings.base_domain, &route_rows, &limits)
             .unwrap_or_else(|e| format!("# Unable to preview compose.yml: {}", e))
@@ -634,6 +636,7 @@ pub async fn workflow_page(
     .await?;
     let build_arg_keys: Vec<String> = build_args.into_iter().map(|(k,)| k).collect();
 
+    let settings = load_global_settings(&state).await?;
     let webhook_token = state
         .crypto
         .decrypt(&project.webhook_token_encrypted)
@@ -643,7 +646,7 @@ pub async fn workflow_page(
         &project.name,
         &project.slug,
         &project.image_ref,
-        &state.config.panel_tailscale_url,
+        &settings.panel_tailscale_url,
         &webhook_token,
         preset,
         trigger_mode,
@@ -652,7 +655,7 @@ pub async fn workflow_page(
 
     let webhook_url = format!(
         "{}/api/hooks/deploy/{}",
-        state.config.panel_tailscale_url.trim_end_matches('/'),
+        settings.panel_tailscale_url.trim_end_matches('/'),
         project.slug
     );
 

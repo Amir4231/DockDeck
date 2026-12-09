@@ -75,7 +75,7 @@
             <div class="mt-1 font-mono text-[11px] text-zinc-500 tabular-nums">{{ p.last_deploy_time }}</div>
           </td>
           <td class="px-4 py-3.5 align-top whitespace-nowrap text-right">
-            <div class="inline-flex items-center gap-1.5">
+            <div class="inline-flex flex-wrap justify-end items-center gap-1.5">
               <button type="button"
                       hx-post="/projects/{{ p.slug }}/deploy"
                       hx-target="#toast-host"
@@ -85,13 +85,29 @@
                 {% if p.is_deploying %}Deploying...{% else %}Deploy{% endif %}
               </button>
               <button type="button"
+                      hx-post="/projects/{{ p.slug }}/check-update"
+                      hx-target="#toast-host"
+                      hx-swap="beforeend"
+                      class="btn btn-secondary btn-sm"
+                      title="Check registry for newer image">
+                Update
+              </button>
+              <button type="button"
                       hx-post="/projects/{{ p.slug }}/restart"
                       hx-target="#toast-host"
                       hx-swap="beforeend"
                       class="btn btn-secondary btn-sm">
                 Restart
               </button>
+              <button type="button"
+                      hx-post="/projects/{{ p.slug }}/stop"
+                      hx-target="#toast-host"
+                      hx-swap="beforeend"
+                      class="btn btn-secondary btn-sm">
+                Stop
+              </button>
               <a href="/projects/{{ p.slug }}/logs" class="btn btn-secondary btn-sm">Logs</a>
+              <a href="/projects/{{ p.slug }}/env" class="btn btn-secondary btn-sm">Env</a>
             </div>
           </td>
         </tr>
@@ -142,13 +158,28 @@
         Deploy
       </button>
       <button type="button"
+              hx-post="/projects/{{ p.slug }}/check-update"
+              hx-target="#toast-host"
+              hx-swap="beforeend"
+              class="btn btn-secondary btn-sm w-full">
+        Update
+      </button>
+      <button type="button"
               hx-post="/projects/{{ p.slug }}/restart"
               hx-target="#toast-host"
               hx-swap="beforeend"
               class="btn btn-secondary btn-sm w-full">
         Restart
       </button>
+      <button type="button"
+              hx-post="/projects/{{ p.slug }}/stop"
+              hx-target="#toast-host"
+              hx-swap="beforeend"
+              class="btn btn-secondary btn-sm w-full">
+        Stop
+      </button>
       <a href="/projects/{{ p.slug }}/logs" class="btn btn-secondary btn-sm w-full">Logs</a>
+      <a href="/projects/{{ p.slug }}/env" class="btn btn-secondary btn-sm w-full">Env</a>
     </div>
   </div>
   {% endfor %}

@@ -83,6 +83,23 @@ pub fn spawn_telemetry_sampler(
     });
 }
 
+/// Fetches recent telemetry samples for the given number of hours (for anomaly detection & charts).
+pub async fn fetch_recent_samples(pool: &SqlitePool, hours: i64) -> Vec<TelemetrySampleRow> {
+    let since = (Utc::now() - ChronoDuration::hours(hours)).to_rfc3339();
+    sqlx::query_as::<_, TelemetrySampleRow>(
+        r#"
+        SELECT recorded_at, cpu_percent, ram_percent, disk_used_percent, battery_percent
+        FROM telemetry_samples
+        WHERE recorded_at >= ?1
+        ORDER BY recorded_at ASC
+        "#,
+    )
+    .bind(&since)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+}
+
 /// Loads historical telemetry samples for the requested window (`1h`, `6h`, `24h`)
 /// and builds zero-dependency inline SVG trend charts.
 pub async fn build_trend_charts(
@@ -94,20 +111,7 @@ pub async fn build_trend_charts(
         "24h" => 24,
         _ => 1,
     };
-    let since = (Utc::now() - ChronoDuration::hours(hours)).to_rfc3339();
-
-    let rows = sqlx::query_as::<_, TelemetrySampleRow>(
-        r#"
-        SELECT recorded_at, cpu_percent, ram_percent, disk_used_percent, battery_percent
-        FROM telemetry_samples
-        WHERE recorded_at >= ?1
-        ORDER BY recorded_at ASC
-        "#,
-    )
-    .bind(&since)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    let rows = fetch_recent_samples(pool, hours).await;
 
     // Downsample to at most 90 points so SVG paths remain crisp and fast
     let downsampled = downsample_rows(&rows, 90);

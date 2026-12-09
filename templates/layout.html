@@ -119,14 +119,14 @@
         </nav>
       </div>
 
-      <!-- Rich Node Footer -->
+      <!-- Rich Node Footer (Dynamic Auto-Detected Hardware) -->
       <div class="shrink-0 border-t border-white/10 bg-[#0F1218] p-3.5 flex flex-col gap-2.5">
         <div class="flex items-center gap-2.5 min-w-0">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-[#D92D20]/20 text-red-200 border-[#D92D20]/40 text-[11px] font-mono font-semibold">L4</span>
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-[#D92D20]/20 text-red-200 border-[#D92D20]/40 text-[11px] font-mono font-semibold">{{ telemetry.machine_badge }}</span>
           <div class="flex flex-col min-w-0">
-            <span class="text-xs font-medium text-white truncate">ThinkPad L490</span>
+            <span class="text-xs font-medium text-white truncate" title="{{ telemetry.machine_model }}">{{ telemetry.machine_model }}</span>
             <span class="text-[11px] font-mono truncate {% if telemetry.docker_connected %}text-emerald-300/90{% else %}text-amber-300/90{% endif %}">
-              Debian 13 · {% if telemetry.docker_connected %}Docker OK{% else %}Offline{% endif %}
+              {{ telemetry.machine_os }} · {% if telemetry.docker_connected %}Docker OK{% else %}Offline{% endif %}
             </span>
           </div>
         </div>
@@ -197,10 +197,10 @@
 
         <div class="shrink-0 border-t border-white/10 bg-[#0F1218] p-3.5">
           <div class="flex items-center gap-2.5">
-            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-[#D92D20]/20 text-red-200 border-[#D92D20]/40 text-[11px] font-mono font-semibold">L4</span>
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-[#D92D20]/20 text-red-200 border-[#D92D20]/40 text-[11px] font-mono font-semibold">{{ telemetry.machine_badge }}</span>
             <div class="min-w-0">
-              <div class="text-xs font-medium text-white truncate">ThinkPad L490</div>
-              <div class="text-[11px] font-mono text-zinc-400 truncate">Debian 13 · {% if telemetry.docker_connected %}Docker OK{% else %}Offline{% endif %}</div>
+              <div class="text-xs font-medium text-white truncate">{{ telemetry.machine_model }}</div>
+              <div class="text-[11px] font-mono text-zinc-400 truncate">{{ telemetry.machine_os }} · {% if telemetry.docker_connected %}Docker OK{% else %}Offline{% endif %}</div>
             </div>
           </div>
         </div>

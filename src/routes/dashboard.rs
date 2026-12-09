@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use axum::extract::{Query, State};
@@ -13,7 +13,11 @@ use crate::models::{
 };
 use crate::routes::{load_global_settings, load_sidebar_projects, render_template};
 use crate::services::activity::{ActivityRow, ActivityView, to_activity_view};
-use crate::services::telemetry_history::{NodeAlert, TrendChart, build_trend_charts, evaluate_alerts};
+use crate::services::anomaly::{AnomalyIncident, detect_anomalies};
+use crate::services::docker::HostContainerInfo;
+use crate::services::telemetry_history::{
+    TrendChart, build_trend_charts, fetch_recent_samples,
+};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize, Default)]
@@ -36,9 +40,15 @@ struct DashboardTemplate {
     projects: Vec<ProjectCardView>,
     total_projects: usize,
     running_projects: usize,
-    degraded_or_failed: usize,
+    host_total_containers: usize,
+    host_running_containers: usize,
+    host_warn_containers: usize,
+    host_health_percent: f64,
+    host_containers: Vec<HostContainerInfo>,
+    peak_temp_c: Option<f32>,
     cpu_sparkline: TrendChart,
-    alerts: Vec<NodeAlert>,
+    ram_sparkline: TrendChart,
+    anomalies: Vec<AnomalyIncident>,
     recent_events: Vec<ActivityView>,
     filter_q: String,
     filter_status: String,
@@ -66,24 +76,39 @@ pub async fn index(
     let settings = load_global_settings(&state).await?;
     let sidebar_projects = load_sidebar_projects(&state.pool).await?;
     let (docker_connected, all_cards) = build_project_cards(&state, &settings.base_domain).await?;
-    let telemetry = state.telemetry.snapshot(docker_connected);
+    let mut telemetry = state.telemetry.snapshot(docker_connected);
+    if !settings.node_display_name.trim().is_empty() {
+        telemetry.machine_model = settings.node_display_name.trim().to_string();
+    }
 
     let total_projects = all_cards.len();
     let running_projects = all_cards
         .iter()
         .filter(|p| p.container_status == ContainerHealth::Running)
         .count();
-    let degraded_or_failed = all_cards
-        .iter()
-        .filter(|p| {
-            p.container_status == ContainerHealth::Degraded
-                || p.last_deploy_status_label == "Failed"
-        })
-        .count();
+
+    let managed_slugs: HashSet<String> = all_cards.iter().map(|p| p.slug.clone()).collect();
+    let (_, host_containers) = state.docker.list_all_host_containers(&managed_slugs).await;
+    let host_total_containers = host_containers.len();
+    let host_running_containers = host_containers.iter().filter(|c| c.is_running).count();
+    let host_warn_containers = host_total_containers.saturating_sub(host_running_containers);
+    let host_health_percent = if host_total_containers > 0 {
+        (host_running_containers as f64 / host_total_containers as f64) * 100.0
+    } else if docker_connected {
+        100.0
+    } else {
+        0.0
+    };
 
     let projects = apply_filter_and_sort(all_cards, &filter);
-    let (cpu_sparkline, _) = build_trend_charts(&state.pool, "1h").await;
-    let alerts = evaluate_alerts(&telemetry);
+    let (cpu_sparkline, ram_sparkline) = build_trend_charts(&state.pool, "1h").await;
+    let recent_samples = fetch_recent_samples(&state.pool, 1).await;
+    let thermals = state.telemetry.thermals_snapshot();
+    let peak_temp_c = thermals
+        .iter()
+        .map(|t| t.temp_c)
+        .reduce(f32::max);
+    let anomalies = detect_anomalies(&telemetry, &recent_samples, &host_containers, &thermals);
 
     let recent_rows = sqlx::query_as::<_, ActivityRow>(
         "SELECT id, project_slug, action, actor, summary, status, created_at FROM activity_logs ORDER BY id DESC LIMIT 6",
@@ -101,9 +126,15 @@ pub async fn index(
         projects,
         total_projects,
         running_projects,
-        degraded_or_failed,
+        host_total_containers,
+        host_running_containers,
+        host_warn_containers,
+        host_health_percent,
+        host_containers,
+        peak_temp_c,
         cpu_sparkline,
-        alerts,
+        ram_sparkline,
+        anomalies,
         recent_events,
         filter_q: filter.q,
         filter_status: if filter.status.is_empty() {
