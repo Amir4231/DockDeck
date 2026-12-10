@@ -35,11 +35,19 @@ async fn main() -> anyhow::Result<()> {
         state.docker.clone(),
     );
 
-    // Spawn zero-secrets pull-based auto-deploy watcher
+    // Spawn zero-secrets pull-based auto-deploy watcher (non-GitHub-Actions projects)
     services::auto_deploy::spawn_auto_deploy_watcher(
         state.pool.clone(),
         state.crypto.clone(),
         state.docker.clone(),
+        state.deploy.clone(),
+    );
+
+    // Spawn GitHub Actions workflow run watcher (auto-deploys pushes on GitHub-linked repos)
+    services::actions_watcher::spawn_actions_watcher(
+        state.pool.clone(),
+        state.crypto.clone(),
+        state.github.clone(),
         state.deploy.clone(),
     );
 

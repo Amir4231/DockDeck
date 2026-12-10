@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::SqlitePool;
 
-use crate::models::Project;
+use crate::models::{PROJECT_SELECT_COLS, Project};
 use crate::services::crypto::CryptoService;
 use crate::services::deploy::DeployEngine;
 use crate::services::docker::DockerService;
@@ -14,7 +14,6 @@ pub fn normalize_tagged_image(image_ref: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    // Check if the final path segment already contains a `:` tag or `@sha256:` digest
     let last_segment = trimmed.rsplit('/').next().unwrap_or(trimmed);
     if last_segment.contains(':') || last_segment.contains('@') {
         trimmed.to_string()
@@ -23,9 +22,8 @@ pub fn normalize_tagged_image(image_ref: &str) -> String {
     }
 }
 
-/// Spawns the lightweight background image watcher for Zero-Secrets Auto-Deploy.
-/// Checks each project with `auto_deploy = 1` on its configured interval and triggers
-/// a deployment whenever the remote registry manifest changes.
+/// Spawns the lightweight background image watcher for non-GitHub-Actions projects
+/// (custom Docker images with `auto_deploy = 1 AND github_owner = ''`).
 pub fn spawn_auto_deploy_watcher(
     pool: SqlitePool,
     crypto: CryptoService,
@@ -34,24 +32,25 @@ pub fn spawn_auto_deploy_watcher(
 ) {
     tokio::spawn(async move {
         let mut last_checked: HashMap<i64, Instant> = HashMap::new();
-        // Initial short grace delay after boot
         tokio::time::sleep(Duration::from_secs(15)).await;
+        let query_sql = format!(
+            "SELECT {} FROM projects WHERE auto_deploy = 1 AND trim(image_ref) != '' AND trim(github_owner) = ''",
+            PROJECT_SELECT_COLS
+        );
 
         loop {
             if docker.is_connected().await {
-                if let Ok(projects) = sqlx::query_as::<_, Project>(
-                    r#"
-                    SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml,
-                           memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs, last_image_digest,
-                           webhook_secret_hash, webhook_token_encrypted, created_at, updated_at
-                    FROM projects
-                    WHERE auto_deploy = 1 AND trim(image_ref) != ''
-                    "#,
-                )
-                .fetch_all(&pool)
-                .await
+                if let Ok(projects) = sqlx::query_as::<_, Project>(&query_sql)
+                    .fetch_all(&pool)
+                    .await
                 {
-                    let mut ghcr_logged_in = false;
+                    let mut logged_in = false;
+                    let reg_host = get_setting(&pool, &crypto, "registry_host")
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "ghcr.io".to_string());
 
                     for project in projects {
                         let interval = Duration::from_secs(
@@ -68,15 +67,14 @@ pub fn spawn_auto_deploy_watcher(
                             continue;
                         }
 
-                        // Authenticate GHCR once per sweep if needed
-                        if !ghcr_logged_in && project.image_ref.to_ascii_lowercase().starts_with("ghcr.io/") {
+                        if !logged_in {
                             if let (Ok(Some(user)), Ok(Some(token))) = (
                                 get_setting(&pool, &crypto, "ghcr_username").await,
                                 get_setting(&pool, &crypto, "ghcr_token").await,
                             ) {
                                 if !user.is_empty() && !token.is_empty() {
-                                    let _ = docker.ghcr_login(&user, &token).await;
-                                    ghcr_logged_in = true;
+                                    let _ = docker.registry_login(&reg_host, &user, &token).await;
+                                    logged_in = true;
                                 }
                             }
                         }
@@ -84,7 +82,6 @@ pub fn spawn_auto_deploy_watcher(
                         match docker.remote_manifest_fingerprint(&project.image_ref).await {
                             Ok(remote_fp) => {
                                 if project.last_image_digest.is_empty() {
-                                    // Baseline record on first check so we only deploy on subsequent pushes
                                     let _ = sqlx::query(
                                         "UPDATE projects SET last_image_digest = ?1 WHERE id = ?2",
                                     )

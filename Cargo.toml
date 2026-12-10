@@ -6,15 +6,15 @@ description = "Lightweight single-binary self-hosted homelab deployment panel fo
 
 [dependencies]
 # Web framework & runtime
-axum = { version = "0.8", features = ["macros"] }
+axum = { version = "0.8", features = ["macros", "ws"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "compression-gzip", "limit"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
-# Templates & embedded assets
-askama = "0.13"
+# Embedded static assets
 rust-embed = "8"
 mime_guess = "2"
 
@@ -32,9 +32,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dotenvy = "0.15"
 chrono = { version = "0.4", features = ["serde"] }
+urlencoding = "2"
 
 # Security & crypto
 aes-gcm = "0.10"
+scrypt = "0.11"
 sha2 = "0.10"
 hmac = "0.12"
 subtle = "2.6"

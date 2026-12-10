@@ -11,6 +11,9 @@ pub struct AppConfig {
     pub master_key: [u8; 32],
     pub panel_tailscale_url: String,
     pub default_base_domain: String,
+    pub github_client_id: Option<String>,
+    pub github_client_secret: Option<String>,
+    pub public_url: Option<String>,
 }
 
 impl AppConfig {
@@ -28,6 +31,19 @@ impl AppConfig {
         let default_base_domain =
             env::var("DEFAULT_BASE_DOMAIN").unwrap_or_else(|_| "amirdevs.org".to_string());
 
+        let github_client_id = env::var("GITHUB_CLIENT_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let github_client_secret = env::var("GITHUB_CLIENT_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let public_url = env::var("PUBLIC_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+
         let master_key_raw = env::var("MASTER_KEY").context(
             "MASTER_KEY environment variable is required (64-char hex string or 32-byte base64)",
         )?;
@@ -40,6 +56,9 @@ impl AppConfig {
             master_key,
             panel_tailscale_url,
             default_base_domain,
+            github_client_id,
+            github_client_secret,
+            public_url,
         })
     }
 }

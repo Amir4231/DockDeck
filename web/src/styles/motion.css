@@ -1,0 +1,104 @@
+/* DockDeck Motion & Micro-Interaction Grammar (Operate Mode — aligned with KVDigitalID) */
+:root {
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-expo: cubic-bezier(0.7, 0, 0.84, 0);
+}
+
+@keyframes uxFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ux-stagger > * {
+  animation: uxFadeUp 200ms var(--ease-out-expo) both;
+}
+.ux-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.ux-stagger > *:nth-child(2) { animation-delay: 35ms; }
+.ux-stagger > *:nth-child(3) { animation-delay: 70ms; }
+.ux-stagger > *:nth-child(4) { animation-delay: 105ms; }
+.ux-stagger > *:nth-child(5) { animation-delay: 140ms; }
+.ux-stagger > *:nth-child(6) { animation-delay: 175ms; }
+.ux-stagger > *:nth-child(n + 7) { animation-delay: 175ms; }
+
+@keyframes uxShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(6px); }
+  70% { transform: translateX(-4px); }
+  85% { transform: translateX(4px); }
+}
+
+.ux-shake,
+.shake-error {
+  animation: uxShake 300ms var(--ease-out-expo) both;
+}
+
+@keyframes uxCheckDraw {
+  from {
+    stroke-dashoffset: 32;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.ux-check-draw path,
+.check-draw {
+  stroke-dasharray: 32;
+  stroke-dashoffset: 32;
+  animation: uxCheckDraw 280ms var(--ease-out-expo) forwards;
+}
+
+@keyframes uxPopoverIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.ux-popover-in {
+  animation: uxPopoverIn 220ms var(--ease-out-expo) both;
+}
+
+@keyframes uxToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ux-toast-in {
+  animation: uxToastIn 220ms var(--ease-out-expo) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ux-stagger > *,
+  .ux-shake,
+  .shake-error,
+  .ux-check-draw path,
+  .check-draw,
+  .ux-popover-in,
+  .ux-toast-in {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+  .ux-check-draw path,
+  .check-draw {
+    stroke-dashoffset: 0 !important;
+  }
+}

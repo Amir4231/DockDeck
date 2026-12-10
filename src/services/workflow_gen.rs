@@ -20,6 +20,7 @@ impl StackPreset {
         }
     }
 
+    #[allow(dead_code)]
     pub fn key(self) -> &'static str {
         match self {
             Self::GenericDockerfile => "generic",
@@ -30,6 +31,7 @@ impl StackPreset {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::GenericDockerfile => "Generic Dockerfile",
@@ -62,6 +64,7 @@ impl TriggerMode {
         }
     }
 
+    #[allow(dead_code)]
     pub fn key(self) -> &'static str {
         match self {
             Self::ZeroSecretsPoll => "poll",

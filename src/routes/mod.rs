@@ -1,75 +1,178 @@
 pub mod activity;
 pub mod api;
+pub mod auth;
 pub mod containers;
-pub mod dashboard;
-pub mod projects;
+pub mod databases;
+pub mod github;
+pub mod projects_api;
 pub mod settings;
 pub mod telemetry;
+pub mod terminal;
 
-use askama::Template;
 use axum::Router;
 use axum::extract::Path;
 use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
 use rust_embed::Embed;
-use sqlx::SqlitePool;
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
-use crate::models::{GlobalSettings, SidebarProject};
+use crate::models::GlobalSettings;
 use crate::state::AppState;
 
 #[derive(Embed)]
+#[folder = "web/dist/"]
+struct WebAssets;
+
+#[derive(Embed)]
 #[folder = "static/"]
-struct StaticAssets;
+struct FallbackStaticAssets;
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        // Dashboard & HTMX partials
-        .route("/", get(dashboard::index))
-        .route("/partials/telemetry", get(dashboard::telemetry_partial))
-        .route("/partials/projects", get(dashboard::projects_partial))
-        // Full Node Telemetry & Audit Activity
-        .route("/telemetry", get(telemetry::page))
-        .route("/partials/telemetry-full", get(telemetry::full_partial))
-        .route("/activity", get(activity::page))
-        // Settings
-        .route("/settings", get(settings::page).post(settings::save))
-        .route("/settings/test-ghcr", post(settings::test_ghcr))
-        .route("/settings/create-network", post(settings::create_network))
-        .route("/settings/preflight", post(settings::preflight))
-        // Projects CRUD & Tabs
-        .route("/projects/new", get(projects::new_page).post(projects::create))
-        .route("/projects/{slug}", get(projects::detail_page).post(projects::update))
-        .route("/projects/{slug}/env", get(projects::env_page).post(projects::upsert_env))
-        .route("/projects/{slug}/env/bulk", post(projects::bulk_import_env))
-        .route("/projects/{slug}/env/{env_id}/delete", post(projects::delete_env))
-        .route("/projects/{slug}/workflow", get(projects::workflow_page))
-        .route("/projects/{slug}/workflow/rotate", post(projects::rotate_webhook_token))
-        .route("/projects/{slug}/logs", get(projects::logs_page))
-        // Project container & deploy actions
-        .route("/projects/{slug}/deploy", post(projects::deploy_now))
-        .route("/projects/{slug}/check-update", post(projects::check_update))
-        .route("/projects/{slug}/start", post(projects::start_stack))
-        .route("/projects/{slug}/stop", post(projects::stop_stack))
-        .route("/projects/{slug}/restart", post(projects::restart_stack))
-        .route("/projects/{slug}/delete", post(projects::delete_project))
-        // Direct Host Container Controls (works for ALL containers, managed & unmanaged)
-        .route("/containers/{id}/start", post(containers::start))
-        .route("/containers/{id}/stop", post(containers::stop))
-        .route("/containers/{id}/restart", post(containers::restart))
-        .route("/containers/{id}/logs", get(containers::logs_page))
-        .route("/api/containers/{id}/logs/stream", get(containers::logs_stream))
-        // API: Webhook & SSE live logs
+        // Auth & Session
+        .route("/api/v1/auth/me", get(auth::me))
+        .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/logout", post(auth::logout))
+        .route("/api/v1/auth/config", post(auth::update_config))
+        // GitHub Integration
+        .route("/api/v1/github/status", get(github::status))
+        .route("/api/v1/github/connect-token", post(github::connect_token))
+        .route("/api/v1/github/disconnect", post(github::disconnect))
+        .route("/api/v1/github/oauth/start", get(github::oauth_start))
+        .route("/api/v1/github/oauth/callback", get(github::oauth_callback))
+        .route("/api/v1/github/repos", get(github::list_repos))
+        .route(
+            "/api/v1/github/repos/{owner}/{repo}/branches",
+            get(github::list_branches),
+        )
+        .route(
+            "/api/v1/github/repos/{owner}/{repo}/inspect",
+            get(github::inspect_repo),
+        )
+        // Overview & Projects API
+        .route("/api/v1/overview", get(projects_api::overview))
+        .route("/api/v1/projects", get(projects_api::list_projects))
+        .route("/api/v1/projects/import", post(projects_api::import_project))
+        .route(
+            "/api/v1/projects/{slug}",
+            get(projects_api::get_project)
+                .patch(projects_api::update_project)
+                .delete(projects_api::delete_project),
+        )
+        .route(
+            "/api/v1/projects/{slug}/deploy",
+            post(projects_api::deploy_project),
+        )
+        .route(
+            "/api/v1/projects/{slug}/deployments/{id}/rollback",
+            post(projects_api::rollback_deployment),
+        )
+        .route(
+            "/api/v1/projects/{slug}/check-update",
+            post(projects_api::check_update),
+        )
+        .route(
+            "/api/v1/projects/{slug}/start",
+            post(projects_api::start_stack),
+        )
+        .route(
+            "/api/v1/projects/{slug}/stop",
+            post(projects_api::stop_stack),
+        )
+        .route(
+            "/api/v1/projects/{slug}/restart",
+            post(projects_api::restart_stack),
+        )
+        .route(
+            "/api/v1/projects/{slug}/env",
+            get(projects_api::list_env).post(projects_api::upsert_env),
+        )
+        .route(
+            "/api/v1/projects/{slug}/env/bulk",
+            post(projects_api::bulk_import_env),
+        )
+        .route(
+            "/api/v1/projects/{slug}/env/{id}",
+            delete(projects_api::delete_env),
+        )
+        .route(
+            "/api/v1/projects/{slug}/env/{id}/reveal",
+            get(projects_api::reveal_env),
+        )
+        .route(
+            "/api/v1/projects/{slug}/workflow-preview",
+            get(projects_api::workflow_preview),
+        )
+        .route(
+            "/api/v1/projects/{slug}/webhook/rotate",
+            post(projects_api::rotate_webhook),
+        )
+        // Managed Databases
+        .route(
+            "/api/v1/databases",
+            get(databases::list).post(databases::create),
+        )
+        .route(
+            "/api/v1/databases/{slug}",
+            delete(databases::delete),
+        )
+        .route(
+            "/api/v1/databases/{slug}/credentials",
+            get(databases::credentials),
+        )
+        .route("/api/v1/databases/{slug}/start", post(databases::start))
+        .route("/api/v1/databases/{slug}/stop", post(databases::stop))
+        .route("/api/v1/databases/{slug}/restart", post(databases::restart))
+        .route("/api/v1/databases/{slug}/link", post(databases::link))
+        // Direct Host Containers & Web Terminal
+        .route("/api/v1/containers/{id}/start", post(containers::start))
+        .route("/api/v1/containers/{id}/stop", post(containers::stop))
+        .route("/api/v1/containers/{id}/restart", post(containers::restart))
+        .route(
+            "/api/v1/containers/{id}/terminal",
+            get(terminal::ws_terminal),
+        )
+        .route(
+            "/api/containers/{id}/logs/stream",
+            get(containers::logs_stream),
+        )
+        // Telemetry, Activity & Settings
+        .route("/api/v1/telemetry", get(telemetry::get_telemetry))
+        .route("/api/v1/activity", get(activity::list_activity))
+        .route(
+            "/api/v1/settings",
+            get(settings::get_settings).put(settings::save_settings),
+        )
+        .route(
+            "/api/v1/settings/test-registry",
+            post(settings::test_registry),
+        )
+        .route(
+            "/api/v1/settings/create-network",
+            post(settings::create_network),
+        )
+        .route("/api/v1/settings/preflight", post(settings::preflight))
+        // Webhooks & SSE Streams
         .route("/api/hooks/deploy/{slug}", post(api::webhook_deploy))
         .route("/api/projects/{slug}/logs/stream", get(api::logs_stream))
-        .route("/api/deployments/{id}/stream", get(api::deploy_logs_stream))
-        // Embedded static assets & favicon
-        .route("/static/{*path}", get(serve_static))
+        .route(
+            "/api/deployments/{id}/stream",
+            get(api::deploy_logs_stream),
+        )
+        // Embedded Static Assets & SPA Fallback
+        .route("/assets/{*path}", get(serve_web_asset))
+        .route("/favicon.svg", get(serve_favicon))
         .route("/favicon.ico", get(serve_favicon))
+        .fallback(get(serve_spa_fallback))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ))
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
@@ -77,15 +180,39 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 async fn serve_favicon() -> Response {
-    serve_static(Path("favicon.svg".to_string())).await
+    if let Some(content) = WebAssets::get("favicon.svg") {
+        return (
+            [
+                (header::CONTENT_TYPE, "image/svg+xml"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            content.data,
+        )
+            .into_response();
+    }
+    if let Some(content) = FallbackStaticAssets::get("favicon.svg") {
+        return (
+            [
+                (header::CONTENT_TYPE, "image/svg+xml"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            content.data,
+        )
+            .into_response();
+    }
+    (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
-async fn serve_static(Path(path): Path<String>) -> Response {
-    match StaticAssets::get(&path) {
+async fn serve_web_asset(Path(path): Path<String>) -> Response {
+    let key = format!("assets/{}", path.trim_start_matches('/'));
+    match WebAssets::get(&key) {
         Some(content) => {
-            let mime = mime_guess::from_path(&path).first_or_octet_stream();
+            let mime = mime_guess::from_path(&key).first_or_octet_stream();
             (
-                [(header::CONTENT_TYPE, mime.as_ref()), (header::CACHE_CONTROL, "no-cache")],
+                [
+                    (header::CONTENT_TYPE, mime.as_ref()),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                ],
                 content.data,
             )
                 .into_response()
@@ -94,19 +221,29 @@ async fn serve_static(Path(path): Path<String>) -> Response {
     }
 }
 
-pub fn render_template<T: Template>(tmpl: T) -> Result<Html<String>, AppError> {
-    Ok(Html(tmpl.render()?))
-}
-
-pub async fn load_sidebar_projects(pool: &SqlitePool) -> Result<Vec<SidebarProject>, AppError> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT name, slug FROM projects ORDER BY name ASC")
-            .fetch_all(pool)
-            .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(name, slug)| SidebarProject { name, slug })
-        .collect())
+async fn serve_spa_fallback(uri: axum::http::Uri) -> Response {
+    if uri.path().starts_with("/api/") {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({ "error": "API endpoint not found", "code": 404 })),
+        )
+            .into_response();
+    }
+    match WebAssets::get("index.html") {
+        Some(content) => (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            content.data,
+        )
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Frontend bundle not built. Run `npm run build` in web/.",
+        )
+            .into_response(),
+    }
 }
 
 pub async fn load_global_settings(state: &AppState) -> Result<GlobalSettings, AppError> {
@@ -123,6 +260,13 @@ pub async fn load_global_settings(state: &AppState) -> Result<GlobalSettings, Ap
     let mut traefik_entrypoint = "web".to_string();
     let mut panel_tailscale_url = state.config.panel_tailscale_url.clone();
     let mut node_display_name = String::new();
+    let mut auth_enabled = false;
+    let mut auth_username = "admin".to_string();
+    let mut github_connected = false;
+    let mut github_username = String::new();
+    let mut github_avatar_url = String::new();
+    let mut github_oauth_client_id = state.config.github_client_id.clone().unwrap_or_default();
+    let mut github_oauth_secret_set = state.config.github_client_secret.is_some();
 
     for (k, blob) in rows {
         if let Ok(val) = state.crypto.decrypt(&blob) {
@@ -135,10 +279,29 @@ pub async fn load_global_settings(state: &AppState) -> Result<GlobalSettings, Ap
                 "traefik_entrypoint" if !val.trim().is_empty() => traefik_entrypoint = val,
                 "panel_tailscale_url" if !val.trim().is_empty() => panel_tailscale_url = val,
                 "node_display_name" => node_display_name = val,
+                "auth_enabled" => auth_enabled = val == "true",
+                "auth_username" if !val.trim().is_empty() => auth_username = val,
+                "github_token" => github_connected = !val.trim().is_empty(),
+                "github_username" => github_username = val,
+                "github_avatar_url" => github_avatar_url = val,
+                "github_oauth_client_id" if !val.trim().is_empty() => github_oauth_client_id = val,
+                "github_oauth_client_secret" if !val.trim().is_empty() => {
+                    github_oauth_secret_set = true
+                }
                 _ => {}
             }
         }
     }
+
+    let callback_base = state
+        .config
+        .public_url
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&panel_tailscale_url)
+        .trim_end_matches('/')
+        .to_string();
+    let github_oauth_callback_url = format!("{}/api/v1/github/oauth/callback", callback_base);
 
     Ok(GlobalSettings {
         base_domain,
@@ -149,5 +312,13 @@ pub async fn load_global_settings(state: &AppState) -> Result<GlobalSettings, Ap
         traefik_entrypoint,
         panel_tailscale_url,
         node_display_name,
+        auth_enabled,
+        auth_username,
+        github_connected,
+        github_username,
+        github_avatar_url,
+        github_oauth_configured: !github_oauth_client_id.is_empty() && github_oauth_secret_set,
+        github_oauth_client_id,
+        github_oauth_callback_url,
     })
 }

@@ -1,0 +1,85 @@
+import { useCallback, useEffect, useState } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { apiFetch, AuthMe, OverviewResponse } from "./lib/api";
+import { ToastProvider } from "./components/InkPrimitives";
+import { AppShell } from "./components/AppShell";
+import { OverviewPage } from "./pages/OverviewPage";
+import { NewProjectPage } from "./pages/NewProjectPage";
+import { ProjectDetailPage } from "./pages/ProjectDetailPage";
+import { DatabasesPage } from "./pages/DatabasesPage";
+import { TelemetryPage } from "./pages/TelemetryPage";
+import { ActivityPage } from "./pages/ActivityPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { LoginPage } from "./pages/LoginPage";
+
+function AppInner() {
+  const [auth, setAuth] = useState<AuthMe | null>(null);
+  const [shellOverview, setShellOverview] = useState<OverviewResponse | null>(null);
+  const [checking, setChecking] = useState(true);
+
+  const refreshShell = useCallback(async () => {
+    try {
+      const me = await apiFetch<AuthMe>("/api/v1/auth/me");
+      setAuth(me);
+      if (me.authenticated) {
+        const ov = await apiFetch<OverviewResponse>("/api/v1/overview");
+        setShellOverview(ov);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshShell();
+  }, [refreshShell]);
+
+  const handleLogout = async () => {
+    await fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" });
+    await refreshShell();
+  };
+
+  if (checking) {
+    return (
+      <div className="min-h-screen bg-[var(--dd-rail)] flex items-center justify-center font-mono text-xs text-[var(--dd-muted)]">
+        INITIALIZING DOCKDECK CONTROL PLANE...
+      </div>
+    );
+  }
+
+  if (auth?.auth_enabled && !auth.authenticated) {
+    return <LoginPage onSuccess={refreshShell} />;
+  }
+
+  return (
+    <AppShell
+      auth={auth}
+      telemetry={shellOverview?.telemetry ?? null}
+      projects={shellOverview?.projects ?? []}
+      databasesCount={shellOverview?.managed_databases_count ?? 0}
+      onLogout={handleLogout}
+    >
+      <Routes>
+        <Route path="/" element={<OverviewPage auth={auth} onRefreshShell={refreshShell} />} />
+        <Route path="/new" element={<NewProjectPage onProjectCreated={refreshShell} />} />
+        <Route path="/projects/new" element={<Navigate to="/new" replace />} />
+        <Route path="/projects/:slug" element={<ProjectDetailPage onRefreshShell={refreshShell} />} />
+        <Route path="/databases" element={<DatabasesPage onRefreshShell={refreshShell} />} />
+        <Route path="/telemetry" element={<TelemetryPage />} />
+        <Route path="/activity" element={<ActivityPage />} />
+        <Route path="/settings" element={<SettingsPage onRefreshShell={refreshShell} />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <AppInner />
+    </ToastProvider>
+  );
+}

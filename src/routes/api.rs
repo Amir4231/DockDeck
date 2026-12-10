@@ -11,7 +11,7 @@ use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::models::Project;
+use crate::models::{PROJECT_SELECT_COLS, Project};
 use crate::services::crypto::{verify_bearer_token, verify_hmac_signature};
 use crate::services::validation::validate_slug;
 use crate::state::AppState;
@@ -46,13 +46,12 @@ pub async fn webhook_deploy(
 ) -> AppResult<Json<WebhookResponse>> {
     validate_slug(&slug)?;
 
-    let project = sqlx::query_as::<_, Project>(
-        "SELECT id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs, last_image_digest, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at FROM projects WHERE slug = ?1",
-    )
-    .bind(&slug)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Project '{}' not found", slug)))?;
+    let sql = format!("SELECT {} FROM projects WHERE slug = ?1", PROJECT_SELECT_COLS);
+    let project = sqlx::query_as::<_, Project>(&sql)
+        .bind(&slug)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Project '{}' not found", slug)))?;
 
     let mut authorized = false;
 
@@ -112,7 +111,6 @@ pub async fn webhook_deploy(
 }
 
 /// GET /api/projects/{slug}/logs/stream
-/// Streams live container stdout/stderr over Server-Sent Events (SSE).
 pub async fn logs_stream(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -130,9 +128,9 @@ pub async fn logs_stream(
 
     let event_stream: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         match stream_res {
-            Ok(line_stream) => Box::pin(line_stream.map(|line| {
-                Ok(Event::default().event("log").data(line))
-            })),
+            Ok(line_stream) => {
+                Box::pin(line_stream.map(|line| Ok(Event::default().event("log").data(line))))
+            }
             Err(err) => {
                 let msg = format!("[DockDeck] {}", err);
                 Box::pin(futures_util::stream::once(async move {
@@ -149,24 +147,49 @@ pub async fn logs_stream(
 }
 
 /// GET /api/deployments/{id}/stream
-/// Streams live stdout/stderr of an active deployment (or replays saved logs if already finished).
+/// Streams live stage updates & logs of an active deployment (or replays saved logs if finished).
 pub async fn deploy_logs_stream(
     State(state): State<AppState>,
     Path(deployment_id): Path<i64>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     if let Some(rx) = state.deploy.subscribe_logs(deployment_id) {
-        let live_stream = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(|msg| async {
-            match msg {
-                Ok(line) if line.starts_with("__DONE__:") => {
-                    let st = line.trim_start_matches("__DONE__:").to_string();
-                    Some(Ok(Event::default().event("done").data(st)))
-                }
-                Ok(line) => Some(Ok(Event::default().event("log").data(line))),
-                Err(_) => None,
+        // Also prepend any already-accumulated log lines so late subscribers don't miss earlier steps
+        let existing_logs: Option<(String, String)> =
+            sqlx::query_as("SELECT stage, logs FROM deployments WHERE id = ?1")
+                .bind(deployment_id)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+
+        let mut initial_events: Vec<Result<Event, Infallible>> = Vec::new();
+        if let Some((stage, logs)) = existing_logs {
+            let stage_json = serde_json::json!({ "stage": stage }).to_string();
+            initial_events.push(Ok(Event::default().event("stage").data(stage_json)));
+            for line in logs.lines() {
+                initial_events.push(Ok(Event::default().event("log").data(line.to_string())));
             }
-        });
+        }
+
+        let live_stream =
+            tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(|msg| async {
+                match msg {
+                    Ok(line) if line.starts_with("__DONE__:") => {
+                        let st = line.trim_start_matches("__DONE__:").to_string();
+                        Some(Ok(Event::default().event("done").data(st)))
+                    }
+                    Ok(line) if line.starts_with("__STAGE__:") => {
+                        let payload = line.trim_start_matches("__STAGE__:").to_string();
+                        Some(Ok(Event::default().event("stage").data(payload)))
+                    }
+                    Ok(line) => Some(Ok(Event::default().event("log").data(line))),
+                    Err(_) => None,
+                }
+            });
+
+        let combined = futures_util::stream::iter(initial_events).chain(live_stream);
         let boxed: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
-            Box::pin(live_stream);
+            Box::pin(combined);
         return Sse::new(boxed).keep_alive(
             KeepAlive::new()
                 .interval(Duration::from_secs(10))
@@ -174,9 +197,9 @@ pub async fn deploy_logs_stream(
         );
     }
 
-    // Already finished: replay stored logs and emit done
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT status, logs FROM deployments WHERE id = ?1")
+    // Already finished: replay stored stage + logs and emit done
+    let row: Option<(String, String, String)> =
+        sqlx::query_as("SELECT status, stage, logs FROM deployments WHERE id = ?1")
             .bind(deployment_id)
             .fetch_optional(&state.pool)
             .await
@@ -184,11 +207,13 @@ pub async fn deploy_logs_stream(
             .flatten();
 
     let events: Vec<Result<Event, Infallible>> = match row {
-        Some((status, logs)) => {
-            let mut v: Vec<Result<Event, Infallible>> = logs
-                .lines()
-                .map(|l| Ok(Event::default().event("log").data(l.to_string())))
-                .collect();
+        Some((status, stage, logs)) => {
+            let mut v: Vec<Result<Event, Infallible>> = vec![Ok(Event::default()
+                .event("stage")
+                .data(serde_json::json!({ "stage": stage }).to_string()))];
+            for l in logs.lines() {
+                v.push(Ok(Event::default().event("log").data(l.to_string())));
+            }
             v.push(Ok(Event::default().event("done").data(status)));
             v
         }

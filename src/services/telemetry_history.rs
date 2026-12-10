@@ -8,7 +8,7 @@ use crate::models::HostTelemetry;
 use crate::services::docker::DockerService;
 use crate::services::telemetry::TelemetryService;
 
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone, FromRow, Serialize)]
 #[allow(dead_code)]
 pub struct TelemetrySampleRow {
     pub recorded_at: String,

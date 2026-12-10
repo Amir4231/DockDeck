@@ -1,22 +1,23 @@
 <div align="center">
 
-<img src="static/favicon.svg" width="72" height="72" alt="DockDeck Logo" />
+<img src="web/public/favicon.svg" width="72" height="72" alt="DockDeck Logo" />
 
 # DockDeck
 
-**A lightweight, single-binary, self-hosted deployment and operations control panel for personal Linux homelabs.**
+**Self-hosted Vercel & Railway control plane in a single Rust binary.**
 
-Built in Rust for **Docker Compose + Traefik v3 + Cloudflare Tunnel + Tailscale** — idling under ~30 MB RAM with zero Node.js runtime on your server.
+Built for **Docker Compose v2 + Traefik v3 + Cloudflare Tunnel + Tailscale** — embedding the full React 19 UI directly inside a lightweight ~30 MB idle-RAM binary with zero Node.js runtime on your server.
 
-[![Rust](https://img.shields.io/badge/Rust-Edition_2024-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Axum](https://img.shields.io/badge/Axum-0.8-2563EB?style=flat-square)](https://github.com/tokio-rs/axum)
+[![Rust](https://img.shields.io/badge/Rust-Edition_2024-121113?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Axum](https://img.shields.io/badge/Axum-0.8-E78A53?style=flat-square)](https://github.com/tokio-rs/axum)
+[![React](https://img.shields.io/badge/React_19_+_Tailwind_v4-5F8787?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL_Mode-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![Docker](https://img.shields.io/badge/Docker-Compose_v2_+_Bollard-2496ED?style=flat-square&logo=docker&logoColor=white)](https://www.docker.com/)
 [![Traefik](https://img.shields.io/badge/Traefik-v3_Routing-24A1C1?style=flat-square&logo=traefikproxy&logoColor=white)](https://traefik.io/)
 [![Release](https://img.shields.io/github/actions/workflow/status/Amir4231/DockDeck/release.yml?branch=main&style=flat-square&label=Release_Build)](https://github.com/Amir4231/DockDeck/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
 
-[Features](#features) • [Architecture](#architecture) • [Tech Stack](#tech-stack) • [Quick Start](#quick-start-local-development) • [Production](#production-deployment-debian--ubuntu--systemd) • [Configuration](#configuration-reference) • [Security](#security-design)
+[Why DockDeck](#why-dockdeck) · [Features](#features) · [How Deployment Works](#how-deployment-works) · [Architecture](#architecture) · [Tech Stack](#tech-stack) · [Quick Start](#quick-start-local-development) · [Production](#production-deployment-debian--ubuntu--systemd) · [Configuration](#configuration-reference) · [Security](#security-design)
 
 </div>
 
@@ -24,17 +25,16 @@ Built in Rust for **Docker Compose + Traefik v3 + Cloudflare Tunnel + Tailscale*
 
 ## Why DockDeck?
 
-Most self-hosted PaaS panels pull in heavy runtimes, background workers, and hundreds of megabytes of idle memory. **DockDeck** compiles to a single static binary with embedded templates and assets (`rust-embed`), giving you a fast, tactile operations console over Tailscale:
+Most self-hosted PaaS dashboards drag along Node.js, Redis, message queues, and hundreds of megabytes of background overhead. **DockDeck** compiles to one native executable (`rust-embed` bundles the compiled Vite/React SPA into the Rust server) so your homelab stays fast while still giving you a **Vercel + Railway** developer workflow over Tailscale:
 
-| Metric | DockDeck |
+| Capability | What DockDeck Delivers |
 | :--- | :--- |
-| **Runtime Footprint** | Single Rust binary, ~30 MB idle RAM, zero Node.js / Python / JVM on host |
-| **Storage** | Embedded SQLite in WAL mode with automatic migrations (`sqlx`) |
-| **Host Awareness** | Auto-detects host hardware model, OS, all Docker containers, thermals, and `BAT0` battery |
-| **Anomaly Detection** | Real-time Z-score CPU spikes, RAM climb/leak trends, and crash-loop container detection |
-| **Secret Security** | AES-256-GCM encryption at rest + atomic `0600` `.env` rendering |
-| **Deploy Pipeline** | Offload heavy builds to GitHub Actions + GHCR, zero-secrets pull auto-deploy, or on-demand digest check |
-| **Live Feedback** | Real-time SSE deploy & container log streaming + plain-English error hints |
+| **Single-Binary Footprint** | Compiled Rust binary (~30 MB idle RAM) with embedded SQLite WAL and zero Node.js or external DB required on your host |
+| **GitHub Connect & Deploy** | Link GitHub (OAuth App or PAT) → pick a repo → auto-detect framework/port/`.env.example` → auto-wire Actions & deploy |
+| **Root & Subdomain Routing** | Serve on your main domain (`example.com`, leaving subdomain blank or `@`) or subdomains (`app.example.com`) via Traefik v3 with duplicate `409 Conflict` guards |
+| **Managed Databases** | 1-click isolated PostgreSQL, MariaDB, MySQL, MongoDB, Redis, and SQLite instances with persistent volumes & `.env` linking |
+| **Live Container Terminal** | In-browser `xterm.js` interactive shell bridged over WebSocket directly to Docker Engine `exec` |
+| **Darkmatter Control Plane** | High-contrast Darkmatter Dark (default) & Warm Stone Light themes, `Ctrl+B` collapsible gliding sidebar, and `Ctrl+K` quick jump |
 
 ---
 
@@ -44,40 +44,40 @@ Most self-hosted PaaS panels pull in heavy runtimes, background workers, and hun
 <tr>
 <td width="50%" valign="top">
 
-### Operations Deck & Anomaly Detection
-- **Automatic Hardware & OS Detection:** Detects your machine model and OS automatically (via Linux DMI sysfs or Windows BIOS registry), with an optional custom Node Display Name override in `/settings`.
-- **Operations Deck (`/`):** Live dark-carbon command center with a **Host Container Health Matrix** pip strip, **Dual-Line 1h CPU & RAM Trend Chart**, 2×2 hardware vitals, and a **Recent Activity** rail.
-- **Real-Time Anomaly Engine:** Flags statistical CPU spikes (`Z-score ≥ 2.5σ`), sustained RAM growth/leak trends, crash-looping/unhealthy/exited containers, high thermals (`≥ 82°C`), disk pressure (`≥ 80%/90%`), and discharging laptop battery (`BAT0`).
-- **Persistent-Shell Navigation:** Smooth gliding sidebar indicator without full-page reloads, `Ctrl+K` Quick Command Palette, and visibility-aware polling (pauses when tab is hidden).
+### Git-to-Live CI/CD & Container Fleet
+- **Vercel-Style GitHub Import (`/new`):** Connect via GitHub OAuth or PAT, search repositories, and automatically detect **Next.js**, **Vite**, **Node.js**, **Rust**, **Go**, **Python**, **Laravel/PHP**, **Static**, or **Dockerfile** projects.
+- **Auto-Wired GitHub Actions:** Commits `.github/workflows/dockdeck.yml` (and generates a multi-stage `Dockerfile` if missing), streams live job step progress (`[BUILD] ✓ ...`), pulls `ghcr.io/<owner>/<repo>:sha-<short>`, and supports **1-click rollback** to any past build.
+- **Automatic Push-to-Deploy Watcher:** Background `actions_watcher` polls GitHub Actions for new commits on tracked branches and rolls out updates hands-free.
+- **Docker Images & 1-Click Presets:** Deploy custom registry images, custom Compose YAML stacks, or built-in templates (**Uptime Kuma**, **Vaultwarden**, **n8n Automation**, **Stirling-PDF**), plus manage **every** Docker container on the host with color-coded **Start** / **Restart** / **Stop** controls.
 
 </td>
 <td width="50%" valign="top">
 
-### Full Control Over Every Container & Project
-- **All-Host Container Discovery:** Discovers **every** Docker container on the machine (both DockDeck-managed apps and pre-existing stacks like `traefik`), showing live CPU/RAM bars with direct **Start**, **Stop**, **Restart**, and **Live Logs** (`/containers/{id}/logs`).
-- **Managed Projects Fleet:** 1-click **Deploy**, **Check Update**, **Restart**, **Stop**, **Logs**, and **Env** controls with live search, status filter, natural alphanumeric sorting, and dual-layout desktop/mobile views.
-- **Automatic Traefik v3 Routing:** Generates `/srv/apps/<slug>/compose.yml` attached to your configured external proxy network with unique router & service labels (supports multiple subdomains per project, e.g. `app.example.com` + `ws.example.com`), plus **Custom Compose YAML** mode.
-- **Container Resource Limits & Presets:** Configure per-project `mem_limit` and `cpus` caps with 1-click presets (`256 MB–2 GB`, `0.5–2.0 CPU`), plus 1-click public templates for **Uptime Kuma**, **Vaultwarden**, **n8n**, and **Stirling-PDF**.
+### Managed Databases & Encrypted Secrets
+- **1-Click Stateful Databases (`/databases`):** Provision isolated **PostgreSQL**, **MariaDB**, **MySQL**, **MongoDB**, **Redis**, or **SQLite** containers with auto-generated credentials and volume persistence.
+- **Instant App Linking:** Inject `DATABASE_URL` / `REDIS_URL` (or custom env keys) into any application with 1 click.
+- **AES-256-GCM Secret Vault:** All `.env` values, registry PATs, GitHub tokens, and webhook secrets are encrypted at rest in SQLite with random 96-bit nonces.
+- **Build Args & Bulk Import:** Paste raw `.env` blocks, mark `VITE_*` / `NEXT_PUBLIC_*` build arguments, reveal/mask values safely, and render atomic `0600` `.env` files at deploy time.
 
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 
-### Zero-Secrets CI/CD & Multi-Registry Control
-- **Zero-Secrets Pull Auto-Deploy:** Opt-in background watcher inspects remote registry manifests (`docker manifest inspect`) on a configurable interval (`60s / 2m / 5m / 15m`) and redeploys automatically—**0 GitHub repo secrets required**.
-- **On-Demand Check for Update:** Leave 24/7 polling off and click **Check for Update** anytime; DockDeck checks the remote digest and only pulls/restarts if a newer image exists.
-- **GitHub Workflow Generator (`/projects/{slug}/workflow`):** Generates copy-ready `.github/workflows/deploy.yml` files (**Generic Dockerfile**, **Laravel + Vite/Reverb**, **Rust**, **Node.js**, **Static Site**) for both **Zero-Secrets (Auto-Poll)** and **Instant Tailscale Webhook** modes.
-- **Domain, Registry & Ingress Center (`/settings`):** Supports `ghcr.io`, `docker.io`, `registry.gitlab.com`, or custom registries with **Test Registry Login**, configurable `proxy_network` & `traefik_entrypoint` (`web` / `websecure`), 1-click **Create Network**, editable Panel URL, and live **Infrastructure Preflight Check**.
+### Operations Deck & Deep Telemetry
+- **Interactive Metric Cards (`/` & `/telemetry`):** Dot-matrix `ProgressMetricCard` visualizations for host CPU & Memory with smooth curve/bar switching, `15m / 30m / All` windows, hover inspection crosshairs, and `peak · low · avg` readouts.
+- **Live Delivery Pipeline Visualizer:** Animated real-time pipeline tracing `GitHub Repo → Actions CI → DockDeck Engine → Apps / Databases / Host Fleet` alongside a live activity ticker.
+- **Statistical Anomaly Engine:** Surfaces CPU spikes (`Z-score ≥ 2.5σ`), sustained RAM growth, crash-looping/unhealthy containers, thermals (`≥ 82°C`), disk pressure (`≥ 80% / 90%`), and discharging laptop battery alerts.
+- **Full Hardware Metrics:** Per-core CPU usage & load averages, memory/swap pressure, disk mounts, network interfaces, per-container Docker stats, and `1h / 6h / 24h` historical charts (7-day SQLite retention).
 
 </td>
 <td width="50%" valign="top">
 
-### Secrets, Live Logs & Deep Telemetry
-- **Encrypted `.env` Manager (`/projects/{slug}/env`):** AES-256-GCM encryption at rest in SQLite with random 96-bit nonces, masked UI display with reveal toggle, raw `.env` bulk paste import, `is_build_arg` tagging (e.g. `VITE_*`), and atomic `0600` `.env` rendering on deploy.
-- **Live Deploy Console (SSE) & Error Translator:** Streams `docker compose pull` / `up -d` live and translates cryptic Docker/GHCR errors (`denied`, `manifest unknown`, missing `proxy` network, disk full, port conflicts) into plain-English `[HINT]` fixes.
-- **Full Node Telemetry (`/telemetry`):** Live 3-second refresh of per-core CPU bars & MHz, RAM & Swap, disks, thermals, network RX/TX, per-container Docker stats, and interactive hover-scrubbing SVG trend charts (`1h / 6h / 24h`, 30s history with 7-day retention).
-- **Activity Audit Log (`/activity`):** Searchable, filterable ledger of deployments, webhooks, container actions, and settings updates.
+### Web Shell, Ingress & Platform Security
+- **Embedded `xterm.js` Shell:** Open a live PTY shell inside any running container directly from `/projects/:slug?tab=terminal` over `/api/projects/:slug/terminal/ws`.
+- **Traefik Ingress & Preflight (`/settings`):** Configure `DEFAULT_BASE_DOMAIN`, external `proxy` Docker network, and Traefik entrypoint (`web` / `websecure`) with 1-click network creation and live host preflight diagnostics.
+- **Error Translator & SSE Streaming:** Streams `docker compose pull` / `up -d` logs live and turns cryptic registry or Docker failures into actionable `[HINT]` guidance.
+- **Opt-In Operator Login Gate:** Keep DockDeck open inside your private Tailscale tailnet by default, or enable `scrypt` password hashing + sliding-window IP rate limiting in `/settings`.
 
 </td>
 </tr>
@@ -85,30 +85,45 @@ Most self-hosted PaaS panels pull in heavy runtimes, background workers, and hun
 
 ---
 
+## How Deployment Works
+
+Every deployment runs real Docker / GitHub Actions workloads — DockDeck never spawns empty placeholder containers:
+
+- **GitHub Repository Mode:** Saves your encrypted project config → commits `.github/workflows/dockdeck.yml` (and an auto-generated `Dockerfile` if needed) → watches GitHub Actions build & push `ghcr.io/<owner>/<repo>:sha-<short>` → renders `compose.yml` + `0600` `.env` in `/srv/apps/<slug>/` → runs `docker compose pull && docker compose up -d --remove-orphans`.
+- **Docker Image / Preset Mode:** Saves config → authenticates with the registry if configured → generates Traefik v3 `compose.yml` + `0600` `.env` → pulls the real image (such as `n8nio/n8n:latest`) and starts the container on your external `proxy` network.
+
+> [!TIP]
+> **URL Slug vs. Subdomain**
+> - **URL Slug** is the internal project ID used by DockDeck (`/projects/<slug>`), host folders (`/srv/apps/<slug>/`), and Docker container names (`<slug>-app`).
+> - **Subdomain** is the public hostname prefix routed by Traefik (`n8n` → `https://n8n.amirdevs.org`), or leave it **blank / `@`** to serve directly on the main root domain (`https://amirdevs.org`).
+
+---
+
 ## Architecture
 
-DockDeck separates **public application traffic** (routed through Cloudflare Tunnel and Traefik v3) from your **private control plane** (bound exclusively to your Tailscale mesh or `127.0.0.1`).
+DockDeck separates **public app traffic** (Cloudflare Tunnel → Traefik v3) from your **private operator control plane** (Tailscale mesh or `127.0.0.1`).
 
 ```mermaid
 flowchart TB
     subgraph Public["Public Ingress"]
         Internet["Internet Users"] --> CF["Cloudflare Tunnel"]
-        CF --> Traefik["Traefik v3\n127.0.0.1:80 (proxy network)"]
+        CF --> Traefik["Traefik v3\nExternal Network (proxy)"]
         Traefik --> Apps["Managed Containers\n/srv/apps/&lt;slug&gt;"]
     end
 
     subgraph Private["Private Control Plane (Tailscale Mesh)"]
-        Operator["Operator Browser\n100.x.x.x:9000 / .ts.net"] --> DockDeck["DockDeck Binary\nAxum 0.8 + Askama + HTMX"]
-        GHA["GitHub Actions / Registry"] -- "Zero-Secrets Poll / Signed Webhook" --> DockDeck
+        Operator["Operator Browser\n100.x.x.x:9000 / .ts.net"] --> DockDeck["DockDeck Binary\nAxum 0.8 + Embedded React 19 SPA"]
+        GHA["GitHub Actions / GHCR"] -- "Actions Watcher / Bearer & HMAC Webhook" --> DockDeck
     end
 
-    subgraph Host["Host Runtime (Debian / Linux)"]
-        DockDeck --> SQLite[("SQLite (WAL)\nAES-256-GCM Secrets + Telemetry")]
-        DockDeck --> DockerAPI["Docker Engine API\n/var/run/docker.sock (bollard)"]
+    subgraph Host["Host Runtime (Linux / Windows Dev)"]
+        DockDeck --> SQLite[("SQLite WAL\nAES-256-GCM Vault + Telemetry")]
+        DockDeck --> DockerAPI["Docker Engine (Bollard)\nExec WebSocket + Live Stats"]
         DockDeck --> Compose["docker compose\npull / up -d --remove-orphans"]
         Compose --> Apps
         DockerAPI --> Apps
-        DockerAPI --> HostCtrs["Pre-existing Host Containers\n(e.g. traefik)"]
+        DockerAPI --> ManagedDBs["Managed Databases\n(Postgres / MariaDB / MySQL / Mongo / Redis)"]
+        DockerAPI --> HostCtrs["Existing Host Containers\n(e.g. traefik)"]
     end
 ```
 
@@ -118,28 +133,32 @@ flowchart TB
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Core & Web** | Rust (Edition 2024), Axum 0.8, Tokio, Tower / Tower-HTTP |
-| **UI & Assets** | Askama 0.13 (compile-time templates), HTMX, `rust-embed`, persistent-shell JS router |
-| **Database** | SQLite (WAL mode) via SQLx 0.8 with embedded migrations (`0001..0004`) |
-| **Containers & Host** | `bollard` (Docker Engine API), Docker Compose v2, `sysinfo`, Linux DMI / Windows BIOS detection |
-| **Cryptography** | `aes-gcm` (AES-256-GCM), `hmac`, `sha2`, `subtle` (constant-time comparison) |
-| **Release Profile** | Size-optimized (`opt-level = "z"`, LTO, single codegen unit, stripped) |
+| **Backend & HTTP** | Rust (Edition 2024), Axum 0.8 (`ws`, `macros`), Tokio, Tower / Tower-HTTP (`compression-gzip`, `trace`), `reqwest` (`rustls-tls`) |
+| **Frontend & Embedding** | React 19, TypeScript, Tailwind CSS v4, Vite 6, `lucide-react`, `@xterm/xterm`, bundled via `rust-embed 8` |
+| **Database** | SQLite (WAL mode) via SQLx 0.8 with embedded migrations (`0001..0005`) |
+| **Docker & Telemetry** | `bollard 0.18` (Docker Engine API & exec WebSocket), Docker Compose v2 CLI, `sysinfo 0.33` |
+| **Security & Crypto** | `aes-gcm` (AES-256-GCM), `scrypt`, `hmac`, `sha2`, `subtle` (constant-time comparisons), `regex` |
+| **Release Binary** | Size-optimized release profile (`opt-level = "z"`, LTO, `codegen-units = 1`, `strip = true`) |
 
 <details>
 <summary><strong>Project Structure</strong> (click to expand)</summary>
 
 ```text
 DockDeck/
-├── .github/workflows/release.yml   # Builds optimized x86_64-unknown-linux-gnu binary
+├── .github/workflows/release.yml   # Builds web SPA + optimized x86_64-unknown-linux-gnu binary
 ├── deploy/homelab-panel.service    # Production systemd unit file
-├── migrations/                     # Embedded SQLx SQLite migrations (0001..0004)
+├── migrations/                     # Embedded SQLx SQLite migrations (0001..0005)
 ├── src/
-│   ├── main.rs                     # Server bootstrap, telemetry sampler & auto-deploy watcher
-│   ├── config.rs / db.rs / state.rs
-│   ├── routes/                     # Dashboard, projects, containers, telemetry, activity, settings, API
-│   └── services/                   # Compose/workflow gen, crypto, deploy, docker, telemetry, anomaly, error translator
-├── static/                         # Embedded CSS, JS (shell router, Ctrl+K palette, scrubbers), SVG favicon
-└── templates/                      # Askama HTML templates & HTMX partials
+│   ├── main.rs                     # Axum server bootstrap, telemetry sampler & background watchers
+│   ├── config.rs / db.rs / state.rs / models.rs / error.rs
+│   ├── routes/                     # auth, github, projects_api, databases, terminal, containers, telemetry, activity, settings
+│   └── services/                   # actions_watcher, anomaly, auto_deploy, compose_gen, crypto, databases, deploy, docker, error_translator, framework_detect, github, telemetry, telemetry_history, validation, workflow_gen
+├── web/
+│   ├── public/favicon.svg
+│   └── src/
+│       ├── components/             # AppShell, ProgressMetricCard, DeployPipelineVisualizer, InkPrimitives, TerminalView
+│       └── pages/                  # OverviewPage, NewProjectPage, ProjectDetailPage, DatabasesPage, TelemetryPage, ActivityPage, SettingsPage, LoginPage
+└── DESIGN.md                       # Darkmatter design system tokens & component reference
 ```
 
 </details>
@@ -148,16 +167,29 @@ DockDeck/
 
 ## Quick Start (Local Development)
 
+> [!NOTE]
+> `rust-embed` bundles `web/dist/` into the Rust binary at compile time, so build the frontend before running `cargo build` or `cargo run`.
+
 ```bash
 git clone https://github.com/Amir4231/DockDeck.git
 cd DockDeck
+
+# 1. Build embedded React SPA
+cd web
+npm ci
+npm run build
+cd ..
+
+# 2. Configure env & start DockDeck
 cp .env.example .env
 cargo run
 ```
 
 Open `http://127.0.0.1:9000` in your browser.
 
-Run the test suite:
+For live frontend HMR during UI work, run `cargo run` in one terminal and `cd web && npm run dev` (`http://127.0.0.1:5173`, proxying `/api` and WebSockets to `:9000`) in another.
+
+Run the unit test suite:
 
 ```bash
 cargo test
@@ -167,13 +199,13 @@ cargo test
 
 ## Production Deployment (Debian / Ubuntu + systemd)
 
-DockDeck includes a GitHub Actions workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) that compiles an optimized `x86_64-unknown-linux-gnu` release binary so your homelab server never has to compile Rust locally.
+The release workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) compiles the frontend and builds a static-linked `x86_64-unknown-linux-gnu` release binary so your server never needs Rust or Node.js installed.
 
 ### 1. Prerequisites on the Server
 
 - Docker Engine + Docker Compose v2
-- Existing external Docker network named `proxy` (`docker network create proxy` — or create it in 1 click from `/settings`)
-- Existing reverse proxy (Traefik v3) listening on `proxy`
+- External Docker network named `proxy` (`docker network create proxy`, or create it in 1 click from `/settings`)
+- Reverse proxy (Traefik v3) attached to `proxy`
 - Tailscale installed and connected
 
 ### 2. Prepare Directories & `.env`
@@ -199,7 +231,7 @@ chmod 600 /srv/dockdeck/.env
 ```
 
 > [!IMPORTANT]
-> Back up your `MASTER_KEY` securely. All encrypted `.env` variables, registry tokens, and project webhook secrets in SQLite depend on it.
+> Back up your `MASTER_KEY` securely. All encrypted `.env` variables, registry PATs, GitHub OAuth credentials, and database passwords stored in SQLite depend on it.
 
 ### 3. Install Binary & systemd Service
 
@@ -209,7 +241,7 @@ curl -fLO https://github.com/Amir4231/DockDeck/releases/latest/download/dockdeck
 curl -fLO https://github.com/Amir4231/DockDeck/releases/latest/download/homelab-panel.service
 sudo install -m 0755 dockdeck-linux-x86_64 /usr/local/bin/dockdeck
 sudo install -m 0644 homelab-panel.service /etc/systemd/system/homelab-panel.service
-# Edit User= in /etc/systemd/system/homelab-panel.service if your username is not `amir`
+# Edit User= in /etc/systemd/system/homelab-panel.service if your Linux username differs
 sudo systemctl daemon-reload
 sudo systemctl enable --now homelab-panel
 sudo systemctl status homelab-panel
@@ -229,10 +261,10 @@ sudo systemctl restart homelab-panel
   ```bash
   sudo tailscale serve --bg http://127.0.0.1:9000
   ```
-- **Tailscale-Only Custom Domain on Port 80 (e.g. `http://cloud.amirdevs.org`):**
-  1. Point a DNS-only (grey cloud) `A` record to your server's Tailscale IP (`100.x.x.x`).
+- **Tailscale-Only Custom Domain on Port 80:**
+  1. Point a DNS-only `A` record to your server's Tailscale IP (`100.x.x.x`).
   2. Add `AmbientCapabilities=CAP_NET_BIND_SERVICE` under `[Service]` in `/etc/systemd/system/homelab-panel.service`.
-  3. Set `BIND_ADDR=100.x.x.x:80` in `/srv/dockdeck/.env`, then `sudo systemctl daemon-reload && sudo systemctl restart homelab-panel`.
+  3. Set `BIND_ADDR=100.x.x.x:80` in `/srv/dockdeck/.env`, then reload and restart `homelab-panel`.
 
 ---
 
@@ -240,24 +272,26 @@ sudo systemctl restart homelab-panel
 
 | Variable | Required | Default | Description |
 | :--- | :---: | :--- | :--- |
-| `BIND_ADDR` | No | `127.0.0.1:9000` | Listen address. Set to your Tailscale IPv4 (`100.x.x.x:9000` or `:80`) in production. |
+| `BIND_ADDR` | No | `127.0.0.1:9000` | Listen address. Use your Tailscale IPv4 (`100.x.x.x:9000` or `:80`) in production. |
 | `DATABASE_URL` | No | `sqlite:dockdeck.db?mode=rwc` | SQLite database connection string (parent folders are created automatically). |
-| `APPS_DIR` | No | `/srv/apps` | Root directory where managed project folders (`compose.yml`, `.env`) are written. |
-| `PANEL_TAILSCALE_URL` | No | `http://<BIND_ADDR>` | Default base URL for generated webhooks (can be overridden anytime in `/settings`). |
-| `DEFAULT_BASE_DOMAIN` | No | `amirdevs.org` | Default wildcard base domain (can be updated anytime in `/settings`). |
-| `MASTER_KEY` | **Yes** | — | 32-byte AES-256-GCM encryption key (64 hex chars or 32-byte base64). Generate with `openssl rand -hex 32`. |
-| `RUST_LOG` | No | `dockdeck=info,tower_http=info` | Tracing log filter. |
+| `APPS_DIR` | No | `/srv/apps` | Root directory where per-project `compose.yml` and `.env` files are rendered. |
+| `PANEL_TAILSCALE_URL` | No | `http://<BIND_ADDR>` | Base URL used for GitHub OAuth callbacks and webhook endpoints. |
+| `PUBLIC_URL` | No | — | Optional public URL if accessing DockDeck behind an authenticated reverse proxy/tunnel. |
+| `GITHUB_CLIENT_ID` | No | — | Optional GitHub OAuth App Client ID (can also be configured in `/settings`). |
+| `GITHUB_CLIENT_SECRET` | No | — | Optional GitHub OAuth App Client Secret (can also be configured in `/settings`). |
+| `DEFAULT_BASE_DOMAIN` | No | `amirdevs.org` | Default root/wildcard domain routed through Traefik v3 (editable in `/settings`). |
+| `MASTER_KEY` | **Yes** | — | 32-byte AES-256-GCM encryption key (64 hex chars or 32-byte base64). Generate via `openssl rand -hex 32`. |
+| `RUST_LOG` | No | `dockdeck=info,tower_http=info` | Structured tracing log filter. |
 
 ---
 
 ## Security Design
 
-- **Private by default:** Bind strictly to your Tailscale IP or `127.0.0.1`; never expose DockDeck through Cloudflare Tunnel without an identity layer (such as Cloudflare Zero Trust Access).
-- **At-rest encryption:** `.env` values, registry PATs, and project webhook tokens are encrypted with AES-256-GCM using a random 96-bit nonce per secret.
-- **Input validation:** Slugs and subdomains are strictly validated against `^[a-z0-9-]+$` to prevent path traversal and Traefik label injection.
-- **Constant-time webhook auth:** `POST /api/hooks/deploy/<slug>` verifies `Authorization: Bearer <token>` or HMAC-SHA256 signatures in constant time.
-- **Secret hygiene:** `.env` files are written atomically with `0600` permissions on Unix, registry logins use `--password-stdin`, and secret values are never logged in deployment output.
-- **Concurrency safety:** Per-project async deploy locks prevent overlapping deployments of the same application.
+- **Private-first networking:** Bind to your Tailscale IP or `127.0.0.1`; keep DockDeck behind your tailnet or an identity-enforcing Zero Trust gateway.
+- **Opt-in `scrypt` authentication:** Session cookie login gate with sliding-window IP rate limiting, toggleable from **Platform Settings**.
+- **At-rest AES-256-GCM encryption:** Environment variables, registry credentials, GitHub tokens, managed database passwords, and webhook tokens use per-secret random 96-bit nonces.
+- **Strict input & route validation:** Slugs and subdomains are validated against `^[a-z0-9-]+$` (with `@`/blank explicitly scoped to root domain) to block path traversal and Traefik label injection, backed by `409 Conflict` uniqueness checks.
+- **Constant-time webhooks & safe secret files:** Webhook calls verify Bearer tokens or HMAC-SHA256 signatures in constant time, `.env` files are written atomically with `0600` permissions on Unix, registry auth streams over `--password-stdin`, and per-project deploy locks prevent overlapping deployments.
 
 ---
 

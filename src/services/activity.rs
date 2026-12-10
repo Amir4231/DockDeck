@@ -14,9 +14,8 @@ pub struct ActivityRow {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ActivityView {
-    #[allow(dead_code)]
     pub id: i64,
     pub project_slug: String,
     pub action_label: String,
@@ -72,12 +71,22 @@ pub fn to_activity_view(row: ActivityRow) -> ActivityView {
         "env_delete" => "Env Deleted",
         "settings_save" => "Settings Saved",
         "webhook_rotate" => "Token Rotated",
+        "github_connect" => "GitHub Connected",
+        "github_disconnect" => "GitHub Disconnected",
+        "db_create" => "Database Created",
+        "db_provision_failed" => "Database Failed",
+        "db_link" => "Database Linked",
+        "db_delete" => "Database Deleted",
+        "auth_update" => "Auth Config Updated",
         _ => "System Event",
     }
     .to_string();
 
     let actor_label = match row.actor.as_str() {
         "webhook" => "GitHub Webhook",
+        "github_push" => "GitHub Push",
+        "import" => "Repo Import",
+        "rollback" => "Rollback",
         "auto_poll" => "Auto-Deploy Poller",
         "system" => "System",
         _ => "Control Panel",

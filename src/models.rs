@@ -1,6 +1,17 @@
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+pub const PROJECT_SELECT_COLS: &str = "\
+    id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, \
+    memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs, last_image_digest, \
+    github_owner, github_repo, github_branch, root_dir, framework, workflow_path, \
+    last_workflow_run_id, github_auto_wired, \
+    webhook_secret_hash, webhook_token_encrypted, created_at, updated_at";
+
+pub const DEPLOYMENT_SELECT_COLS: &str = "\
+    id, project_id, image_tag, trigger_source, status, logs, started_at, finished_at, \
+    commit_sha, commit_message, commit_author, github_run_id, github_run_url, stage";
+
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct Project {
     pub id: i64,
@@ -15,7 +26,17 @@ pub struct Project {
     pub auto_deploy: i64,
     pub auto_deploy_interval_secs: i64,
     pub last_image_digest: String,
+    pub github_owner: String,
+    pub github_repo: String,
+    pub github_branch: String,
+    pub root_dir: String,
+    pub framework: String,
+    pub workflow_path: String,
+    pub last_workflow_run_id: i64,
+    pub github_auto_wired: i64,
+    #[serde(skip_serializing)]
     pub webhook_secret_hash: String,
+    #[serde(skip_serializing)]
     pub webhook_token_encrypted: Vec<u8>,
     pub created_at: String,
     pub updated_at: String,
@@ -44,7 +65,6 @@ pub struct EnvVarRow {
 pub struct EnvVarView {
     pub id: i64,
     pub key: String,
-    pub value: String,
     pub masked_value: String,
     pub is_build_arg: bool,
 }
@@ -59,6 +79,54 @@ pub struct Deployment {
     pub logs: String,
     pub started_at: String,
     pub finished_at: Option<String>,
+    pub commit_sha: String,
+    pub commit_message: String,
+    pub commit_author: String,
+    pub github_run_id: Option<i64>,
+    pub github_run_url: String,
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct ManagedDatabase {
+    pub id: i64,
+    pub name: String,
+    pub slug: String,
+    pub engine: String,
+    pub version: String,
+    pub container_name: String,
+    pub db_name: String,
+    pub db_user: String,
+    #[serde(skip_serializing)]
+    pub password_encrypted: Vec<u8>,
+    pub internal_port: i64,
+    pub host_port: Option<i64>,
+    pub memory_limit_mb: i64,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagedDatabaseView {
+    pub id: i64,
+    pub name: String,
+    pub slug: String,
+    pub engine: String,
+    pub engine_label: String,
+    pub version: String,
+    pub container_name: String,
+    pub db_name: String,
+    pub db_user: String,
+    pub internal_port: i64,
+    pub host_port: Option<i64>,
+    pub memory_limit_mb: i64,
+    pub status: String,
+    pub status_label: String,
+    pub status_class: String,
+    pub live_running: bool,
+    pub default_env_key: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,12 +139,14 @@ pub struct GlobalSettings {
     pub traefik_entrypoint: String,
     pub panel_tailscale_url: String,
     pub node_display_name: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SidebarProject {
-    pub name: String,
-    pub slug: String,
+    pub auth_enabled: bool,
+    pub auth_username: String,
+    pub github_connected: bool,
+    pub github_username: String,
+    pub github_avatar_url: String,
+    pub github_oauth_configured: bool,
+    pub github_oauth_client_id: String,
+    pub github_oauth_callback_url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,16 +213,25 @@ pub struct ProjectCardView {
     pub name: String,
     pub slug: String,
     pub compose_mode_label: String,
+    pub github_repo_full: String,
+    pub github_branch: String,
+    pub framework: String,
+    pub auto_deploy: bool,
     pub primary_url: Option<String>,
     pub primary_host: Option<String>,
     pub extra_routes_count: usize,
     pub routes: Vec<RouteDisplay>,
     pub container_status: ContainerHealth,
+    pub container_status_label: String,
+    pub container_status_class: String,
+    pub container_filter_key: String,
     pub container_count: usize,
     pub running_count: usize,
     pub last_deploy_status_label: String,
     pub last_deploy_status_class: String,
     pub last_deploy_time: String,
+    pub last_commit_sha: String,
+    pub last_commit_message: String,
     pub is_deploying: bool,
 }
 
@@ -169,9 +248,17 @@ pub struct RouteDisplay {
 pub struct DeploymentView {
     pub id: i64,
     pub image_tag: String,
+    pub trigger_source: String,
     pub trigger_label: String,
+    pub status: String,
     pub status_label: String,
     pub status_class: String,
+    pub stage: String,
+    pub commit_sha: String,
+    pub commit_message: String,
+    pub commit_author: String,
+    pub github_run_id: Option<i64>,
+    pub github_run_url: String,
     pub started_at: String,
     pub finished_at: String,
     pub logs: String,
@@ -198,6 +285,9 @@ pub fn format_deploy_status(status: &str) -> (&'static str, &'static str) {
 
 pub fn format_trigger_source(source: &str) -> &'static str {
     match source {
+        "import" => "Initial Import",
+        "github_push" => "GitHub Push",
+        "rollback" => "Rollback",
         "webhook" => "GitHub Webhook",
         "auto_poll" => "Auto-Deploy (Image Poll)",
         "manual" => "Manual Deploy",

@@ -36,18 +36,43 @@ pub fn validate_slug(slug: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Normalizes a subdomain string: trims, lowercases, and maps `"@"` to `""` (root/apex domain).
+pub fn normalize_subdomain(subdomain: &str) -> String {
+    let clean = subdomain.trim().to_ascii_lowercase();
+    if clean == "@" {
+        String::new()
+    } else {
+        clean
+    }
+}
+
+/// Formats a route's FQDN: `amirdevs.org` when subdomain is blank/`@`, otherwise `{sub}.{domain}`.
+pub fn format_route_fqdn(subdomain: &str, base_domain: &str) -> String {
+    let sub = normalize_subdomain(subdomain);
+    let domain = base_domain.trim().to_ascii_lowercase();
+    if sub.is_empty() {
+        domain
+    } else {
+        format!("{}.{}", sub, domain)
+    }
+}
+
 pub fn validate_subdomain(subdomain: &str) -> AppResult<()> {
-    if subdomain.is_empty() || subdomain.len() > 63 {
+    let clean = normalize_subdomain(subdomain);
+    if clean.is_empty() {
+        return Ok(());
+    }
+    if clean.len() > 63 {
         return Err(AppError::Validation(
-            "Subdomain must be between 1 and 63 characters".into(),
+            "Subdomain must be 63 characters or fewer".into(),
         ));
     }
-    if subdomain.starts_with('-') || subdomain.ends_with('-') {
+    if clean.starts_with('-') || clean.ends_with('-') {
         return Err(AppError::Validation(
             "Subdomain cannot start or end with a hyphen".into(),
         ));
     }
-    if !SLUG_RE.is_match(subdomain) {
+    if !SLUG_RE.is_match(&clean) {
         return Err(AppError::Validation(
             "Subdomain must contain only lowercase letters, numbers, and hyphens (^[a-z0-9-]+$)"
                 .into(),
@@ -191,13 +216,19 @@ mod tests {
 
     #[test]
     fn test_subdomain_validation() {
+        assert!(validate_subdomain("").is_ok());
+        assert!(validate_subdomain("@").is_ok());
         assert!(validate_subdomain("app").is_ok());
         assert!(validate_subdomain("ws-1").is_ok());
         assert!(validate_subdomain("api2").is_ok());
 
+        assert_eq!(format_route_fqdn("", "amirdevs.org"), "amirdevs.org");
+        assert_eq!(format_route_fqdn("@", "amirdevs.org"), "amirdevs.org");
+        assert_eq!(format_route_fqdn("app", "amirdevs.org"), "app.amirdevs.org");
+
         assert!(validate_subdomain("app.evil").is_err());
         assert!(validate_subdomain("app`) || Host(`pwn").is_err());
-        assert!(validate_subdomain("").is_err());
+        assert!(validate_subdomain("-leading").is_err());
     }
 
     #[test]

@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use crate::error::{AppError, AppResult};
 use crate::models::ProjectRoute;
 use crate::services::validation::{
-    validate_base_domain, validate_port, validate_service_name, validate_slug, validate_subdomain,
+    format_route_fqdn, normalize_subdomain, validate_base_domain, validate_port,
+    validate_service_name, validate_slug, validate_subdomain,
 };
 
 #[derive(Debug, Clone)]
@@ -95,10 +96,22 @@ pub fn generate_simple_compose(
         yaml.push_str(&format!("      - \"traefik.docker.network={}\"\n", net_name));
         yaml.push_str(&format!("      - \"dockdeck.project={}\"\n", slug));
 
+        let has_literal_root = svc_routes
+            .iter()
+            .any(|r| normalize_subdomain(&r.subdomain) == "root");
         for route in svc_routes {
             // Router & service names are globally unique because subdomain is globally unique
-            let router_id = format!("{}-{}", slug, route.subdomain);
-            let fqdn = format!("{}.{}", route.subdomain, domain);
+            let sub = normalize_subdomain(&route.subdomain);
+            let router_id = if sub.is_empty() {
+                if has_literal_root {
+                    format!("{}-apex-root", slug)
+                } else {
+                    format!("{}-root", slug)
+                }
+            } else {
+                format!("{}-{}", slug, sub)
+            };
+            let fqdn = format_route_fqdn(&sub, &domain);
             yaml.push_str(&format!(
                 "      - \"traefik.http.routers.{router_id}.rule=Host(`{fqdn}`)\"\n"
             ));
@@ -161,6 +174,18 @@ mod tests {
         assert!(out.contains("traefik.http.services.kitarai-app.loadbalancer.server.port=8000"));
         assert!(out.contains("traefik.http.routers.kitarai-ws.rule=Host(`ws.amirdevs.org`)"));
         assert!(out.contains("traefik.http.services.kitarai-ws.loadbalancer.server.port=8080"));
+    }
+
+    #[test]
+    fn test_generate_root_domain_traefik_compose() {
+        let routes = vec![sample_route("", "app", 5678)];
+        let limits = ResourceLimits::default();
+        let out = generate_simple_compose("n8n", "amirdevs.org", &routes, &limits).unwrap();
+
+        assert!(out.contains("traefik.http.routers.n8n-root.rule=Host(`amirdevs.org`)"));
+        assert!(out.contains("traefik.http.routers.n8n-root.service=n8n-root"));
+        assert!(out.contains("traefik.http.services.n8n-root.loadbalancer.server.port=5678"));
+        assert!(!out.contains("Host(`.amirdevs.org`)"));
     }
 
     #[test]

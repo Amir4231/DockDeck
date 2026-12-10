@@ -8,9 +8,10 @@ use bollard::container::{
     ListContainersOptions, LogOutput, LogsOptions, RestartContainerOptions, StartContainerOptions,
     StatsOptions, StopContainerOptions,
 };
+use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
 use futures_util::{Stream, StreamExt};
 use serde::Serialize;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::models::ContainerHealth;
@@ -240,6 +241,7 @@ impl DockerService {
         Ok(combined)
     }
 
+    #[allow(dead_code)]
     pub async fn ghcr_login(&self, username: &str, token: &str) -> Result<String> {
         self.registry_login("ghcr.io", username, token).await
     }
@@ -303,6 +305,127 @@ impl DockerService {
         }
 
         Ok((output.status.success(), text))
+    }
+
+    /// Runs a `docker compose` subcommand streaming stdout/stderr lines in real time.
+    pub async fn run_compose_streaming<F>(
+        &self,
+        project_dir: &Path,
+        slug: &str,
+        args: &[&str],
+        mut on_line: F,
+    ) -> Result<(bool, String)>
+    where
+        F: FnMut(String) + Send,
+    {
+        let mut child = Command::new("docker")
+            .arg("compose")
+            .arg("-p")
+            .arg(slug)
+            .arg("-f")
+            .arg("compose.yml")
+            .args(args)
+            .current_dir(project_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("Failed to spawn `docker compose {}`", args.join(" ")))?;
+
+        let stdout = child.stdout.take().context("Missing stdout pipe")?;
+        let stderr = child.stderr.take().context("Missing stderr pipe")?;
+        let mut out_lines = BufReader::new(stdout).lines();
+        let mut err_lines = BufReader::new(stderr).lines();
+        let mut out_done = false;
+        let mut err_done = false;
+        let mut combined = String::new();
+
+        while !out_done || !err_done {
+            tokio::select! {
+                res = out_lines.next_line(), if !out_done => {
+                    match res {
+                        Ok(Some(line)) => {
+                            combined.push_str(&line);
+                            combined.push('\n');
+                            on_line(line);
+                        }
+                        _ => out_done = true,
+                    }
+                }
+                res = err_lines.next_line(), if !err_done => {
+                    match res {
+                        Ok(Some(line)) => {
+                            combined.push_str(&line);
+                            combined.push('\n');
+                            on_line(line);
+                        }
+                        _ => err_done = true,
+                    }
+                }
+            }
+        }
+
+        let status = child
+            .wait()
+            .await
+            .context("Failed waiting for `docker compose`")?;
+        Ok((status.success(), combined))
+    }
+
+    /// Creates and starts an interactive shell exec session inside a running container.
+    pub async fn exec_terminal(
+        &self,
+        container_id: &str,
+    ) -> Result<(String, StartExecResults)> {
+        let Some(ref client) = self.client else {
+            bail!("Docker daemon is not reachable on /var/run/docker.sock");
+        };
+
+        let create_opts = CreateExecOptions {
+            attach_stdin: Some(true),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(true),
+            cmd: Some(vec![
+                "sh",
+                "-c",
+                "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
+            ]),
+            ..Default::default()
+        };
+
+        let created = client
+            .create_exec(container_id, create_opts)
+            .await
+            .context("Failed to create Docker exec session")?;
+
+        let start_opts = StartExecOptions {
+            detach: false,
+            tty: true,
+            ..Default::default()
+        };
+
+        let started = client
+            .start_exec(&created.id, Some(start_opts))
+            .await
+            .context("Failed to attach to Docker exec session")?;
+
+        Ok((created.id, started))
+    }
+
+    pub async fn resize_exec(&self, exec_id: &str, cols: u16, rows: u16) -> Result<()> {
+        let Some(ref client) = self.client else {
+            bail!("Docker daemon is not reachable");
+        };
+        client
+            .resize_exec(
+                exec_id,
+                ResizeExecOptions {
+                    width: cols.max(20),
+                    height: rows.max(5),
+                },
+            )
+            .await
+            .context("Failed to resize exec TTY")
     }
 
     pub async fn prune_dangling_images(&self) -> Result<String> {

@@ -1,5 +1,7 @@
 /target
 /apps
+/web/node_modules
+/web/dist
 /.agents
 .env
 *.db

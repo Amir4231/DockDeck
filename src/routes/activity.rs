@@ -1,11 +1,8 @@
-use askama::Template;
+use axum::Json;
 use axum::extract::{Query, State};
-use axum::response::Html;
 use serde::Deserialize;
 
 use crate::error::AppResult;
-use crate::models::{HostTelemetry, SidebarProject};
-use crate::routes::{load_sidebar_projects, render_template};
 use crate::services::activity::{ActivityRow, ActivityView, to_activity_view};
 use crate::state::AppState;
 
@@ -17,27 +14,12 @@ pub struct ActivityFilter {
     pub status: String,
 }
 
-#[derive(Template)]
-#[template(path = "activity.html")]
-struct ActivityTemplate {
-    active_nav: String,
-    sidebar_projects: Vec<SidebarProject>,
-    telemetry: HostTelemetry,
-    events: Vec<ActivityView>,
-    filter_q: String,
-    filter_status: String,
-}
-
-pub async fn page(
+pub async fn list_activity(
     State(state): State<AppState>,
     Query(filter): Query<ActivityFilter>,
-) -> AppResult<Html<String>> {
-    let sidebar_projects = load_sidebar_projects(&state.pool).await?;
-    let connected = state.docker.is_connected().await;
-    let telemetry = state.telemetry.snapshot(connected);
-
+) -> AppResult<Json<Vec<ActivityView>>> {
     let rows = sqlx::query_as::<_, ActivityRow>(
-        "SELECT id, project_slug, action, actor, summary, status, created_at FROM activity_logs ORDER BY id DESC LIMIT 150",
+        "SELECT id, project_slug, action, actor, summary, status, created_at FROM activity_logs ORDER BY id DESC LIMIT 200",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -61,16 +43,5 @@ pub async fn page(
         .map(to_activity_view)
         .collect();
 
-    render_template(ActivityTemplate {
-        active_nav: "activity".into(),
-        sidebar_projects,
-        telemetry,
-        events,
-        filter_q: filter.q,
-        filter_status: if filter.status.is_empty() {
-            "all".into()
-        } else {
-            filter.status
-        },
-    })
+    Ok(Json(events))
 }
