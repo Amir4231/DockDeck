@@ -409,6 +409,19 @@ EOF
       log_line "Updated /usr/local/bin/dockdeck-doctor"
     fi
 
+    STAGED_HELPER="$(dirname "$STAGED_BIN")/dockdeck-sysctl-helper.sh"
+    if [[ -f "$STAGED_HELPER" ]]; then
+      install -o root -g root -m 0755 "$STAGED_HELPER" /usr/local/sbin/dockdeck-sysctl-helper || true
+      log_line "Updated /usr/local/sbin/dockdeck-sysctl-helper"
+    fi
+
+    install -d -m 0755 /etc/systemd/logind.conf.d
+    if [[ -f /etc/systemd/system/homelab-panel.service ]] && ! grep -q '/etc/systemd/system' /etc/systemd/system/homelab-panel.service; then
+      sed -i 's|^ReadWritePaths=.*|ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock -/etc/systemd/system -/etc/systemd/logind.conf.d|' /etc/systemd/system/homelab-panel.service || true
+      systemctl daemon-reload || true
+      log_line "Updated homelab-panel.service ReadWritePaths"
+    fi
+
     log_line "Stopping homelab-panel.service"
     systemctl stop homelab-panel.service || true
 

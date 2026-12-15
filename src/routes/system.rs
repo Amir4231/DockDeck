@@ -6,6 +6,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
 
+use crate::config::APP_VERSION;
 use crate::error::{AppError, AppResult};
 use crate::services::activity::record_activity;
 use crate::services::github::get_setting;
@@ -756,7 +757,7 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
         status,
         Json(serde_json::json!({
             "ok": db_ok,
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": APP_VERSION,
             "db_ok": db_ok,
         })),
     )
@@ -779,7 +780,7 @@ pub async fn get_update_status(
         .await
         .ok()
         .flatten();
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let current_version = APP_VERSION.to_string();
 
     let (latest_release, check_error, checked_at) = state
         .updater
@@ -847,7 +848,7 @@ pub async fn apply_self_update(
         )
     })?;
 
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let current_version = APP_VERSION.to_string();
     if !is_newer_version(&current_version, &release.version) {
         return Err(AppError::Conflict(format!(
             "Already running latest version v{}",

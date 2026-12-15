@@ -3,6 +3,11 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
+pub const APP_VERSION: &str = match option_env!("DOCKDECK_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub bind_addr: String,

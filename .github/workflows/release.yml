@@ -41,7 +41,11 @@ jobs:
         run: cargo test --locked
 
       - name: Build optimized release binary for Debian x86_64
-        run: cargo build --release --target x86_64-unknown-linux-gnu
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            export DOCKDECK_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          cargo build --release --target x86_64-unknown-linux-gnu
 
       - name: Package binary and checksum
         run: |

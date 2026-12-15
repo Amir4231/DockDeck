@@ -195,6 +195,8 @@ elif [[ -f "$SERVICE_FILE" ]] && grep -q 'CAP_NET_BIND_SERVICE' "$SERVICE_FILE";
   CAP_LINE="AmbientCapabilities=CAP_NET_BIND_SERVICE"
 fi
 
+install -d -m 0755 /etc/systemd/logind.conf.d
+
 cat >"$SERVICE_FILE" <<EOF
 [Unit]
 Description=DockDeck Homelab Control Panel
@@ -218,7 +220,7 @@ ${CAP_LINE}
 NoNewPrivileges=${NO_NEW_PRIVS}
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock
+ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock -/etc/systemd/system -/etc/systemd/logind.conf.d
 ProtectHome=true
 
 MemoryMax=256M

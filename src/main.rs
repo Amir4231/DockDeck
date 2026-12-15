@@ -10,19 +10,19 @@ use anyhow::Context;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-use crate::config::AppConfig;
+use crate::config::{APP_VERSION, AppConfig};
 use crate::state::AppState;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("--version" | "-V") => {
-            println!("dockdeck {}", env!("CARGO_PKG_VERSION"));
+            println!("dockdeck {}", APP_VERSION);
             return Ok(());
         }
         Some("--check-config") => {
             let _ = AppConfig::from_env()?;
-            println!("config ok (version {})", env!("CARGO_PKG_VERSION"));
+            println!("config ok (version {})", APP_VERSION);
             return Ok(());
         }
         _ => {}

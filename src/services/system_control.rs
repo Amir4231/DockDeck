@@ -842,7 +842,9 @@ fn read_battery_details(ac_online: Option<bool>) -> Option<BatteryDetails> {
         compute_time_remaining_label(&status, energy_now_wh, energy_full_wh, power_watts);
 
     let start_threshold = read_u64(&dir.join("charge_control_start_threshold")).map(|v| v.min(100) as u8);
-    let end_threshold = read_u64(&dir.join("charge_control_end_threshold")).map(|v| v.min(100) as u8);
+    // ThinkPad ACPI reports 0 when no upper cap (100%) is active.
+    let end_threshold = read_u64(&dir.join("charge_control_end_threshold"))
+        .map(|v| if v == 0 { 100 } else { v.min(100) as u8 });
     let thresholds_supported = dir.join("charge_control_start_threshold").is_file()
         && dir.join("charge_control_end_threshold").is_file();
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
-use crate::config::AppConfig;
+use crate::config::{APP_VERSION, AppConfig};
 use crate::error::{AppError, AppResult};
 
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
@@ -46,7 +46,7 @@ impl Default for UpdateStateFile {
     fn default() -> Self {
         Self {
             status: "idle".to_string(),
-            from_version: env!("CARGO_PKG_VERSION").to_string(),
+            from_version: APP_VERSION.to_string(),
             to_version: String::new(),
             snapshot_id: String::new(),
             message: String::new(),
@@ -172,7 +172,7 @@ impl UpdaterService {
         let mut req = self
             .http
             .get(&url)
-            .header("User-Agent", format!("DockDeck/{}", env!("CARGO_PKG_VERSION")))
+            .header("User-Agent", format!("DockDeck/{}", APP_VERSION))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
         if let Some(tok) = gh_token.filter(|s| !s.trim().is_empty()) {
@@ -254,7 +254,7 @@ impl UpdaterService {
             _ => "manual",
         };
         let ts = Utc::now().format("%Y%m%d-%H%M%S").to_string();
-        let ver = env!("CARGO_PKG_VERSION");
+        let ver = APP_VERSION;
         let snapshot_id = format!("{}-v{}-{}", ts, ver, clean_reason);
         validate_snapshot_id(&snapshot_id)?;
 
@@ -475,7 +475,7 @@ impl UpdaterService {
         let mut req = self
             .http
             .get(url)
-            .header("User-Agent", format!("DockDeck/{}", env!("CARGO_PKG_VERSION")));
+            .header("User-Agent", format!("DockDeck/{}", APP_VERSION));
         if let Some(tok) = gh_token.filter(|s| !s.trim().is_empty()) {
             req = req.bearer_auth(tok.trim());
         }
@@ -556,7 +556,7 @@ impl UpdaterService {
         let total_bytes = dir_size_bytes(&backups_root);
 
         SelfDiagnostics {
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version: APP_VERSION.to_string(),
             platform: std::env::consts::OS.to_string(),
             db_integrity_ok,
             db_integrity_message,

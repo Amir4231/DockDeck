@@ -101,12 +101,24 @@ if getent group systemd-journal >/dev/null 2>&1; then
   usermod -aG systemd-journal "$TARGET_USER" || true
 fi
 
-if [[ -f "$SERVICE_FILE" ]] && grep -q '^NoNewPrivileges=true' "$SERVICE_FILE"; then
-  sed -i 's/^NoNewPrivileges=true/NoNewPrivileges=false/' "$SERVICE_FILE"
-  systemctl daemon-reload
-  if systemctl is-active --quiet homelab-panel.service; then
-    echo "==> Restarting homelab-panel.service to apply updated privilege scope"
-    systemctl restart homelab-panel.service
+install -d -m 0755 /etc/systemd/logind.conf.d
+
+if [[ -f "$SERVICE_FILE" ]]; then
+  NEEDS_RELOAD="false"
+  if grep -q '^NoNewPrivileges=true' "$SERVICE_FILE"; then
+    sed -i 's/^NoNewPrivileges=true/NoNewPrivileges=false/' "$SERVICE_FILE"
+    NEEDS_RELOAD="true"
+  fi
+  if grep -q '^ReadWritePaths=' "$SERVICE_FILE" && ! grep -q '/etc/systemd/system' "$SERVICE_FILE"; then
+    sed -i 's|^ReadWritePaths=.*|ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock -/etc/systemd/system -/etc/systemd/logind.conf.d|' "$SERVICE_FILE"
+    NEEDS_RELOAD="true"
+  fi
+  if [[ "$NEEDS_RELOAD" == "true" ]]; then
+    systemctl daemon-reload
+    if systemctl is-active --quiet homelab-panel.service; then
+      echo "==> Restarting homelab-panel.service to apply updated privilege scope"
+      systemctl restart homelab-panel.service
+    fi
   fi
 fi
 

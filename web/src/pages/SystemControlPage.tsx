@@ -620,7 +620,11 @@ export function SystemControlPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <Button
                       size="sm"
-                      variant="secondary"
+                      variant={
+                        bat.start_threshold === 40 && bat.end_threshold === 80
+                          ? "primary"
+                          : "secondary"
+                      }
                       disabled={!controlsReady || busyKey === "thresh"}
                       onClick={() => {
                         setStartThreshold(40);
@@ -640,7 +644,11 @@ export function SystemControlPage() {
                     </Button>
                     <Button
                       size="sm"
-                      variant="secondary"
+                      variant={
+                        bat.start_threshold === 50 && bat.end_threshold === 60
+                          ? "primary"
+                          : "secondary"
+                      }
                       disabled={!controlsReady || busyKey === "thresh"}
                       onClick={() => {
                         setStartThreshold(50);
@@ -660,7 +668,11 @@ export function SystemControlPage() {
                     </Button>
                     <Button
                       size="sm"
-                      variant="secondary"
+                      variant={
+                        bat.start_threshold === 95 && bat.end_threshold === 100
+                          ? "primary"
+                          : "secondary"
+                      }
                       disabled={!controlsReady || busyKey === "thresh"}
                       onClick={() => {
                         setStartThreshold(95);
@@ -680,62 +692,128 @@ export function SystemControlPage() {
                     </Button>
                   </div>
 
-                  <div className="surface-well p-3.5 flex flex-col md:flex-row items-stretch md:items-end gap-3">
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <label className="text-[11px] font-medium text-[var(--dd-muted)]">
-                        Start Charging (%)
-                      </label>
-                      <input
-                        type="number"
-                        min={20}
-                        max={95}
-                        value={startThreshold}
-                        onChange={(e) => {
-                          setStartThreshold(Number(e.target.value));
-                          setThresholdsDirty(true);
+                  {/* Visual Charging Window Bar */}
+                  {startThreshold < endThreshold &&
+                    startThreshold >= 20 &&
+                    endThreshold <= 100 && (
+                      <div className="space-y-1">
+                        <div className="relative h-2 rounded-full bg-[var(--dd-well)] border border-[var(--dd-border)] overflow-hidden">
+                          <div
+                            className="absolute inset-y-0 bg-[var(--dd-teal)] rounded-full transition-all duration-200"
+                            style={{
+                              left: `${startThreshold}%`,
+                              width: `${Math.max(2, endThreshold - startThreshold)}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="flex justify-between font-mono text-[10px] text-[var(--dd-muted)] tabular-nums">
+                          <span>0%</span>
+                          <span>
+                            Charges between {startThreshold}% and {endThreshold}%
+                          </span>
+                          <span>100%</span>
+                        </div>
+                      </div>
+                    )}
+
+                  <div className="surface-well p-3.5 space-y-3">
+                    <div className="flex flex-col md:flex-row items-stretch md:items-end gap-3">
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <label className="text-[11px] font-medium text-[var(--dd-ink)] block">
+                          Resume Charging Below (%)
+                        </label>
+                        <input
+                          type="number"
+                          min={20}
+                          max={95}
+                          value={startThreshold}
+                          onChange={(e) => {
+                            setStartThreshold(Number(e.target.value));
+                            setThresholdsDirty(true);
+                          }}
+                          className="nf-input w-full font-mono tabular-nums"
+                        />
+                        <span className="text-[10px] text-[var(--dd-muted)] block">
+                          Lower floor (20–95%): starts charging below this level
+                        </span>
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <label className="text-[11px] font-medium text-[var(--dd-ink)] block">
+                          Stop Charging At (%)
+                        </label>
+                        <input
+                          type="number"
+                          min={30}
+                          max={100}
+                          value={endThreshold}
+                          onChange={(e) => {
+                            setEndThreshold(Number(e.target.value));
+                            setThresholdsDirty(true);
+                          }}
+                          className="nf-input w-full font-mono tabular-nums"
+                        />
+                        <span className="text-[10px] text-[var(--dd-muted)] block">
+                          Upper cap (30–100%): stops charging at this level
+                        </span>
+                      </div>
+                      <Button
+                        variant="primary"
+                        disabled={
+                          !controlsReady ||
+                          busyKey === "thresh" ||
+                          startThreshold >= endThreshold ||
+                          startThreshold < 20 ||
+                          startThreshold > 95 ||
+                          endThreshold < 30 ||
+                          endThreshold > 100
+                        }
+                        onClick={() => {
+                          setThresholdsDirty(false);
+                          runAction("thresh", "/api/v1/system/battery/thresholds", {
+                            method: "POST",
+                            body: JSON.stringify({
+                              battery_name: bat.name,
+                              start_threshold: startThreshold,
+                              end_threshold: endThreshold,
+                            }),
+                          });
                         }}
-                        className="nf-input w-full font-mono tabular-nums"
-                      />
+                      >
+                        Apply & Persist
+                      </Button>
                     </div>
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <label className="text-[11px] font-medium text-[var(--dd-muted)]">
-                        Stop Charging (%)
-                      </label>
-                      <input
-                        type="number"
-                        min={30}
-                        max={100}
-                        value={endThreshold}
-                        onChange={(e) => {
-                          setEndThreshold(Number(e.target.value));
-                          setThresholdsDirty(true);
-                        }}
-                        className="nf-input w-full font-mono tabular-nums"
-                      />
-                    </div>
-                    <Button
-                      variant="primary"
-                      disabled={
-                        !controlsReady ||
-                        busyKey === "thresh" ||
-                        startThreshold >= endThreshold ||
-                        startThreshold < 20 ||
-                        endThreshold > 100
-                      }
-                      onClick={() => {
-                        setThresholdsDirty(false);
-                        runAction("thresh", "/api/v1/system/battery/thresholds", {
-                          method: "POST",
-                          body: JSON.stringify({
-                            battery_name: bat.name,
-                            start_threshold: startThreshold,
-                            end_threshold: endThreshold,
-                          }),
-                        });
-                      }}
-                    >
-                      Apply & Persist
-                    </Button>
+
+                    {(startThreshold >= endThreshold ||
+                      startThreshold < 20 ||
+                      startThreshold > 95 ||
+                      endThreshold < 30 ||
+                      endThreshold > 100) && (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[var(--dd-border)] text-xs text-[var(--dd-amber)]">
+                        <span>
+                          {startThreshold >= endThreshold
+                            ? `Resume threshold (${startThreshold}%) must be lower than Stop cap (${endThreshold}%).`
+                            : "Resume threshold must be 20–95% and Stop cap must be 30–100%."}
+                        </span>
+                        {startThreshold > endThreshold &&
+                          endThreshold >= 20 &&
+                          endThreshold <= 95 &&
+                          startThreshold >= 30 &&
+                          startThreshold <= 100 && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                const prevStart = startThreshold;
+                                setStartThreshold(endThreshold);
+                                setEndThreshold(prevStart);
+                                setThresholdsDirty(true);
+                              }}
+                            >
+                              Swap to {endThreshold}%–{startThreshold}%
+                            </Button>
+                          )}
+                      </div>
+                    )}
                   </div>
                 </>
               ) : bat?.conservation_mode !== null && bat?.conservation_mode !== undefined ? (

@@ -19,7 +19,7 @@ RestartSec=3
 NoNewPrivileges=false
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock
+ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock -/etc/systemd/system -/etc/systemd/logind.conf.d
 ProtectHome=true
 
 # Resource guardrails for ThinkPad L490
