@@ -27,6 +27,15 @@ pub fn translate_deploy_error(raw: &str) -> Option<String> {
         );
     }
 
+    if (lower.contains(".docker/config.json") || lower.contains("error saving credentials"))
+        && lower.contains("permission denied")
+    {
+        return Some(
+            "Docker could not write its registry credentials file under `$HOME/.docker/config.json` (often blocked when systemd `ProtectHome=true` is enabled). Set `DOCKER_CONFIG=/srv/apps/.docker` in `/srv/dockdeck/.env` and restart `homelab-panel`, or upgrade to the latest DockDeck binary which automatically uses `{APPS_DIR}/.docker`."
+                .into(),
+        );
+    }
+
     if lower.contains("denied")
         && (lower.contains("ghcr.io")
             || lower.contains("unauthorized")
@@ -101,5 +110,12 @@ mod tests {
         let wf = translate_deploy_error("Resource not accessible by personal access token (403)")
             .expect("should translate PAT workflow scope");
         assert!(wf.contains("workflow"));
+
+        let cfg_perm = translate_deploy_error(
+            "docker login ghcr.io failed: WARNING: Error loading config file: open /home/amir/.docker/config.json: permission denied error saving credentials: mkdir /home/amir: permission denied",
+        )
+        .expect("should translate ProtectHome docker config permission error");
+        assert!(cfg_perm.contains("DOCKER_CONFIG"));
+        assert!(!cfg_perm.contains("read:packages"));
     }
 }

@@ -101,9 +101,9 @@ export function TelemetryPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="font-mono text-xs text-[var(--nf-muted)] break-words">
-          {full.hostname} · {full.cpu_brand} ({full.physical_cores}C/{full.logical_cores}T) · Up{" "}
-          {full.uptime_human}
+        <p className="text-xs text-[var(--nf-muted)] break-words">
+          <span className="font-mono text-[var(--nf-ink)]">{full.hostname}</span> — {full.cpu_brand}{" "}
+          ({full.physical_cores}C/{full.logical_cores}T), uptime {full.uptime_human}
         </p>
         <SlidingTabs
           tabs={[
@@ -123,7 +123,7 @@ export function TelemetryPage() {
           headline={`${full.summary.cpu_percent.toFixed(1)}%`}
           subtitle={`Load ${full.load_1m.toFixed(2)} / ${full.load_5m.toFixed(2)} / ${full.load_15m.toFixed(2)}`}
           unit="%"
-          accent="copper"
+          accent="vermilion"
           data={cpuSeries}
           fallbackValue={full.summary.cpu_percent}
           deltaLabel={`in ${range} range`}
@@ -131,7 +131,7 @@ export function TelemetryPage() {
         <ProgressMetricCard
           title="Memory Utilization"
           headline={`${full.summary.ram_percent}%`}
-          subtitle={`${full.summary.ram_used_gb.toFixed(1)} / ${full.summary.ram_total_gb.toFixed(1)} GB · Swap ${full.swap_percent}%`}
+          subtitle={`${full.summary.ram_used_gb.toFixed(1)} / ${full.summary.ram_total_gb.toFixed(1)} GB (Swap ${full.swap_percent}%)`}
           unit="%"
           accent="teal"
           data={ramSeries}

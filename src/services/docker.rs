@@ -1,22 +1,107 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use bollard::Docker;
 use bollard::container::{
-    ListContainersOptions, LogOutput, LogsOptions, RestartContainerOptions, StartContainerOptions,
-    StatsOptions, StopContainerOptions,
+    ListContainersOptions, LogOutput, LogsOptions, RemoveContainerOptions,
+    RestartContainerOptions, StartContainerOptions, StatsOptions, StopContainerOptions,
 };
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
 use futures_util::{Stream, StreamExt};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use crate::models::ContainerHealth;
 use crate::services::auto_deploy::normalize_tagged_image;
 use crate::services::telemetry::ContainerComputeStat;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DockerDiskRow {
+    pub kind: String,
+    pub total_count: String,
+    pub active: String,
+    pub size: String,
+    pub reclaimable: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DockerDiskSummary {
+    pub images_size: String,
+    pub images_reclaimable: String,
+    pub containers_size: String,
+    pub containers_reclaimable: String,
+    pub volumes_size: String,
+    pub volumes_reclaimable: String,
+    pub build_cache_size: String,
+    pub build_cache_reclaimable: String,
+    pub raw_rows: Vec<DockerDiskRow>,
+}
+
+pub fn parse_docker_df_lines(stdout: &str) -> DockerDiskSummary {
+    let mut summary = DockerDiskSummary::default();
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let kind = v.get("Type").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let total_count = v
+            .get("TotalCount")
+            .and_then(|x| x.as_str())
+            .unwrap_or("0")
+            .to_string();
+        let active = v
+            .get("Active")
+            .and_then(|x| x.as_str())
+            .unwrap_or("0")
+            .to_string();
+        let size = v
+            .get("Size")
+            .and_then(|x| x.as_str())
+            .unwrap_or("0B")
+            .to_string();
+        let reclaimable = v
+            .get("Reclaimable")
+            .and_then(|x| x.as_str())
+            .unwrap_or("0B")
+            .to_string();
+
+        match kind.to_ascii_lowercase().as_str() {
+            "images" => {
+                summary.images_size = size.clone();
+                summary.images_reclaimable = reclaimable.clone();
+            }
+            "containers" => {
+                summary.containers_size = size.clone();
+                summary.containers_reclaimable = reclaimable.clone();
+            }
+            "local volumes" | "volumes" => {
+                summary.volumes_size = size.clone();
+                summary.volumes_reclaimable = reclaimable.clone();
+            }
+            "build cache" => {
+                summary.build_cache_size = size.clone();
+                summary.build_cache_reclaimable = reclaimable.clone();
+            }
+            _ => {}
+        }
+
+        summary.raw_rows.push(DockerDiskRow {
+            kind,
+            total_count,
+            active,
+            size,
+            reclaimable,
+        });
+    }
+    summary
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HostContainerInfo {
@@ -45,12 +130,53 @@ pub struct ProjectContainerSummary {
 #[derive(Clone)]
 pub struct DockerService {
     client: Option<Docker>,
+    docker_config_dir: PathBuf,
+    login_cache: Arc<StdMutex<HashMap<String, (String, Instant)>>>,
 }
 
 impl DockerService {
+    #[allow(dead_code)]
     pub fn new() -> Self {
+        let dir = std::env::var("DOCKER_CONFIG")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".docker"));
+        Self::with_config_dir(dir)
+    }
+
+    pub fn with_config_dir(docker_config_dir: PathBuf) -> Self {
         let client = Docker::connect_with_local_defaults().ok();
-        Self { client }
+        Self {
+            client,
+            docker_config_dir,
+            login_cache: Arc::new(StdMutex::new(HashMap::new())),
+        }
+    }
+
+    /// Spawns `docker` with `DOCKER_CONFIG` pointed at a writable directory (e.g. `/srv/apps/.docker`)
+    /// so `docker login` & `docker compose` never fail under systemd `ProtectHome=true`.
+    fn docker_cmd(&self) -> Command {
+        if let Err(err) = std::fs::create_dir_all(&self.docker_config_dir) {
+            tracing::warn!(
+                error = %err,
+                path = %self.docker_config_dir.display(),
+                "Failed to ensure DOCKER_CONFIG directory exists"
+            );
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &self.docker_config_dir,
+                    std::fs::Permissions::from_mode(0o700),
+                );
+            }
+        }
+        let mut cmd = Command::new("docker");
+        cmd.env("DOCKER_CONFIG", &self.docker_config_dir);
+        cmd
     }
 
     pub async fn is_connected(&self) -> bool {
@@ -206,14 +332,32 @@ impl DockerService {
         Ok(Box::pin(stream))
     }
 
-    /// Authenticates Docker CLI with a container registry (e.g., ghcr.io, docker.io) using stdin.
+    /// Authenticates Docker CLI with a container registry (e.g., ghcr.io, docker.io) using stdin,
+    /// caching successful logins for 30 minutes to eliminate redundant subprocess spawns on deploys.
     pub async fn registry_login(&self, registry: &str, username: &str, token: &str) -> Result<String> {
         let host = if registry.trim().is_empty() {
             "ghcr.io"
         } else {
             registry.trim()
         };
-        let mut child = Command::new("docker")
+
+        let mut hasher = Sha256::new();
+        hasher.update(username.as_bytes());
+        hasher.update(b":");
+        hasher.update(token.as_bytes());
+        let cred_hash = hex::encode(hasher.finalize());
+
+        {
+            let guard = self.login_cache.lock().expect("login cache poisoned");
+            if let Some((prev_hash, ts)) = guard.get(host) {
+                if prev_hash == &cred_hash && ts.elapsed() < Duration::from_secs(30 * 60) {
+                    return Ok(String::new());
+                }
+            }
+        }
+
+        let mut child = self
+            .docker_cmd()
             .args(["login", host, "-u", username, "--password-stdin"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -238,7 +382,20 @@ impl DockerService {
         if !output.status.success() {
             bail!("docker login {} failed: {}", host, combined.trim());
         }
+
+        {
+            let mut guard = self.login_cache.lock().expect("login cache poisoned");
+            guard.insert(host.to_string(), (cred_hash, Instant::now()));
+        }
+
         Ok(combined)
+    }
+
+    pub async fn has_local_image(&self, image_with_tag: &str) -> bool {
+        let Some(ref client) = self.client else {
+            return false;
+        };
+        client.inspect_image(image_with_tag).await.is_ok()
     }
 
     #[allow(dead_code)]
@@ -254,7 +411,8 @@ impl DockerService {
     }
 
     pub async fn create_network(&self, network_name: &str) -> Result<()> {
-        let output = Command::new("docker")
+        let output = self
+            .docker_cmd()
             .args(["network", "create", network_name])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -277,7 +435,7 @@ impl DockerService {
         slug: &str,
         args: &[&str],
     ) -> Result<(bool, String)> {
-        let mut cmd = Command::new("docker");
+        let mut cmd = self.docker_cmd();
         cmd.arg("compose")
             .arg("-p")
             .arg(slug)
@@ -308,17 +466,35 @@ impl DockerService {
     }
 
     /// Runs a `docker compose` subcommand streaming stdout/stderr lines in real time.
+    #[allow(dead_code)]
     pub async fn run_compose_streaming<F>(
         &self,
         project_dir: &Path,
         slug: &str,
         args: &[&str],
+        on_line: F,
+    ) -> Result<(bool, String)>
+    where
+        F: FnMut(String) + Send,
+    {
+        self.run_compose_streaming_cancellable(project_dir, slug, args, None, on_line)
+            .await
+    }
+
+    /// Runs a `docker compose` subcommand streaming stdout/stderr lines with optional cancellation.
+    pub async fn run_compose_streaming_cancellable<F>(
+        &self,
+        project_dir: &Path,
+        slug: &str,
+        args: &[&str],
+        cancel: Option<&CancellationToken>,
         mut on_line: F,
     ) -> Result<(bool, String)>
     where
         F: FnMut(String) + Send,
     {
-        let mut child = Command::new("docker")
+        let mut child = self
+            .docker_cmd()
             .arg("compose")
             .arg("-p")
             .arg(slug)
@@ -328,6 +504,7 @@ impl DockerService {
             .current_dir(project_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .with_context(|| format!("Failed to spawn `docker compose {}`", args.join(" ")))?;
 
@@ -341,6 +518,16 @@ impl DockerService {
 
         while !out_done || !err_done {
             tokio::select! {
+                _ = async {
+                    if let Some(tok) = cancel {
+                        tok.cancelled().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    let _ = child.kill().await;
+                    bail!("Deployment cancelled");
+                }
                 res = out_lines.next_line(), if !out_done => {
                     match res {
                         Ok(Some(line)) => {
@@ -368,6 +555,83 @@ impl DockerService {
             .wait()
             .await
             .context("Failed waiting for `docker compose`")?;
+        Ok((status.success(), combined))
+    }
+
+    /// Runs an on-host BuildKit image build (`DOCKER_BUILDKIT=1 docker build --progress=plain`)
+    /// with persistent local layer cache, live log streaming, and cancellation support.
+    pub async fn run_docker_build_streaming<F>(
+        &self,
+        context_dir: &Path,
+        dockerfile_path: &Path,
+        tags: &[String],
+        build_args: &[(String, String)],
+        cancel: &CancellationToken,
+        mut on_line: F,
+    ) -> Result<(bool, String)>
+    where
+        F: FnMut(String) + Send,
+    {
+        let mut cmd = self.docker_cmd();
+        cmd.env("DOCKER_BUILDKIT", "1")
+            .arg("build")
+            .arg("--progress=plain")
+            .arg("-f")
+            .arg(dockerfile_path);
+
+        for tag in tags {
+            cmd.arg("-t").arg(tag);
+        }
+        for (k, v) in build_args {
+            cmd.arg("--build-arg").arg(format!("{}={}", k, v));
+        }
+        cmd.arg(context_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().context("Failed to spawn `docker build`")?;
+        let stdout = child.stdout.take().context("Missing build stdout pipe")?;
+        let stderr = child.stderr.take().context("Missing build stderr pipe")?;
+        let mut out_lines = BufReader::new(stdout).lines();
+        let mut err_lines = BufReader::new(stderr).lines();
+        let mut out_done = false;
+        let mut err_done = false;
+        let mut combined = String::new();
+
+        while !out_done || !err_done {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = child.kill().await;
+                    bail!("Deployment cancelled");
+                }
+                res = out_lines.next_line(), if !out_done => {
+                    match res {
+                        Ok(Some(line)) => {
+                            combined.push_str(&line);
+                            combined.push('\n');
+                            on_line(line);
+                        }
+                        _ => out_done = true,
+                    }
+                }
+                res = err_lines.next_line(), if !err_done => {
+                    match res {
+                        Ok(Some(line)) => {
+                            combined.push_str(&line);
+                            combined.push('\n');
+                            on_line(line);
+                        }
+                        _ => err_done = true,
+                    }
+                }
+            }
+        }
+
+        let status = child
+            .wait()
+            .await
+            .context("Failed waiting for `docker build`")?;
         Ok((status.success(), combined))
     }
 
@@ -429,7 +693,8 @@ impl DockerService {
     }
 
     pub async fn prune_dangling_images(&self) -> Result<String> {
-        let output = Command::new("docker")
+        let output = self
+            .docker_cmd()
             .args(["image", "prune", "-f"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -444,13 +709,69 @@ impl DockerService {
         ))
     }
 
+    pub async fn system_disk_usage(&self) -> Result<DockerDiskSummary> {
+        let output = self
+            .docker_cmd()
+            .args(["system", "df", "--format", "{{json .}}"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .context("Failed to execute `docker system df`")?;
+
+        if !output.status.success() {
+            bail!(
+                "docker system df failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+
+        Ok(parse_docker_df_lines(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// Runs `docker system prune -f` (explicitly preserving named volumes) plus `docker builder prune -f`.
+    pub async fn safe_system_prune(&self) -> Result<String> {
+        let sys_out = self
+            .docker_cmd()
+            .args(["system", "prune", "-f"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .context("Failed to execute `docker system prune -f`")?;
+
+        let bld_out = self
+            .docker_cmd()
+            .args(["builder", "prune", "-f"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .context("Failed to execute `docker builder prune -f`")?;
+
+        let mut combined = String::new();
+        combined.push_str(String::from_utf8_lossy(&sys_out.stdout).trim());
+        let bld_txt = String::from_utf8_lossy(&bld_out.stdout);
+        if !bld_txt.trim().is_empty() {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(bld_txt.trim());
+        }
+        if combined.is_empty() {
+            combined = "Nothing reclaimable found.".to_string();
+        }
+        Ok(combined)
+    }
+
     /// Fetches the remote registry manifest for `image_ref` (defaulting to `:latest`)
     /// and returns a deterministic SHA-256 hex fingerprint of the manifest without pulling layers.
     pub async fn remote_manifest_fingerprint(&self, image_ref: &str) -> Result<String> {
         use sha2::{Digest, Sha256};
 
         let target = normalize_tagged_image(image_ref);
-        let output = Command::new("docker")
+        let output = self
+            .docker_cmd()
             .args(["manifest", "inspect", &target])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -660,6 +981,103 @@ impl DockerService {
             .context("Failed to stop container")
     }
 
+    pub async fn remove_container_force(&self, container_id: &str) -> Result<()> {
+        let Some(ref client) = self.client else {
+            bail!("Docker daemon is not reachable");
+        };
+        client
+            .remove_container(
+                container_id,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .context("Failed to remove container")
+    }
+
+    /// Polls Bollard `inspect_container` until every container ID is running (and healthy if a
+    /// Docker `HEALTHCHECK` is defined) and remains stable for a short 1.2s window.
+    pub async fn wait_containers_ready(
+        &self,
+        container_ids: &[String],
+        timeout: Duration,
+    ) -> Result<()> {
+        if container_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(ref client) = self.client else {
+            return Ok(());
+        };
+
+        let deadline = Instant::now() + timeout;
+        let mut stable_since: Option<Instant> = None;
+
+        loop {
+            let mut all_ready = true;
+            for cid in container_ids {
+                let info = client
+                    .inspect_container(cid, None)
+                    .await
+                    .with_context(|| format!("Failed to inspect container {}", cid))?;
+
+                let state = info.state.as_ref();
+                let status = state
+                    .and_then(|s| s.status.as_ref())
+                    .map(|s| s.to_string().to_ascii_lowercase())
+                    .unwrap_or_default();
+
+                if status == "exited" || status == "dead" || status == "removing" {
+                    let exit_code = state.and_then(|s| s.exit_code).unwrap_or(1);
+                    bail!(
+                        "Container {} exited prematurely during startup (exit code {})",
+                        &cid[..12.min(cid.len())],
+                        exit_code
+                    );
+                }
+
+                let running = state.and_then(|s| s.running).unwrap_or(false);
+                if !running {
+                    all_ready = false;
+                    break;
+                }
+
+                if let Some(health) = state.and_then(|s| s.health.as_ref()) {
+                    let hstatus = health
+                        .status
+                        .as_ref()
+                        .map(|h| h.to_string().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if hstatus == "unhealthy" {
+                        bail!(
+                            "Container {} reported unhealthy status",
+                            &cid[..12.min(cid.len())]
+                        );
+                    }
+                    if hstatus != "healthy" {
+                        all_ready = false;
+                        break;
+                    }
+                }
+            }
+
+            if all_ready {
+                let since = stable_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(1200) {
+                    return Ok(());
+                }
+            } else {
+                stable_since = None;
+            }
+
+            if Instant::now() >= deadline {
+                bail!("Timed out waiting for new container(s) to become ready");
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+
     pub async fn restart_container(&self, container_id: &str) -> Result<()> {
         let Some(ref client) = self.client else {
             bail!("Docker daemon is not reachable");
@@ -708,5 +1126,26 @@ impl DockerService {
         });
 
         Ok(Box::pin(stream))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_docker_cmd_sets_and_creates_custom_config_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "dockdeck-docker-cfg-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let svc = DockerService::with_config_dir(dir.clone());
+        assert_eq!(svc.docker_config_dir, dir);
+        let cmd = svc.docker_cmd();
+        assert!(dir.exists());
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(envs.iter().any(|(k, v)| *k == "DOCKER_CONFIG" && *v == Some(dir.as_os_str())));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -11,18 +13,20 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     ContainerHealth, DEPLOYMENT_SELECT_COLS, Deployment, DeploymentView, EnvVarRow, EnvVarView,
     HostTelemetry, PROJECT_SELECT_COLS, Project, ProjectCardView, ProjectRoute, RouteDisplay,
-    format_compose_mode, format_deploy_status, format_timestamp_short, format_trigger_source,
-    mask_secret, natural_cmp,
+    format_build_mode, format_compose_mode, format_deploy_status, format_duration_ms,
+    format_timestamp_short, format_trigger_source, mask_secret, natural_cmp,
 };
 use crate::routes::load_global_settings;
 use crate::services::activity::{ActivityRow, ActivityView, record_activity, to_activity_view};
 use crate::services::anomaly::{AnomalyIncident, detect_anomalies};
+use crate::services::archive::{extract_archive_bytes, inspect_local_dir};
 use crate::services::compose_gen::{ResourceLimits, generate_simple_compose};
 use crate::services::crypto::{generate_webhook_token, hash_token};
 use crate::services::docker::HostContainerInfo;
 use crate::services::framework_detect::{
     DetectedFramework, generate_dockdeck_workflow, generate_dockerfile,
 };
+use crate::services::github::load_github_token;
 use crate::services::telemetry_history::{
     TelemetrySampleRow, TrendChart, build_trend_charts, fetch_recent_samples,
 };
@@ -131,6 +135,10 @@ pub struct ImportProjectPayload {
     pub wire_github: bool,
     #[serde(default = "default_true")]
     pub auto_dockerfile: bool,
+    #[serde(default)]
+    pub build_mode: String,
+    #[serde(default = "default_true")]
+    pub register_webhook: bool,
 }
 
 fn default_branch() -> String {
@@ -169,6 +177,8 @@ pub struct UpdateProjectPayload {
     pub auto_deploy: bool,
     #[serde(default = "default_interval")]
     pub auto_deploy_interval_secs: i64,
+    #[serde(default)]
+    pub build_mode: String,
     #[serde(default)]
     pub routes: Vec<RouteInput>,
 }
@@ -370,9 +380,28 @@ pub async fn import_project(
         String::new()
     };
 
-    let image_ref = if !payload.image_ref.trim().is_empty() {
+    let is_github_source = !github_owner.is_empty() && !github_repo.is_empty();
+    let build_mode = match payload.build_mode.trim() {
+        "local_buildkit" => "local_buildkit",
+        "github_actions" => "github_actions",
+        "upload" => "upload",
+        "prebuilt_image" => "prebuilt_image",
+        _ => {
+            if is_github_source {
+                "local_buildkit"
+            } else {
+                "prebuilt_image"
+            }
+        }
+    };
+
+    let image_ref = if !payload.image_ref.trim().is_empty() && build_mode == "prebuilt_image" {
         payload.image_ref.trim().to_string()
-    } else if !github_owner.is_empty() && !github_repo.is_empty() {
+    } else if build_mode == "local_buildkit" || build_mode == "upload" {
+        format!("dockdeck/{}", slug)
+    } else if !payload.image_ref.trim().is_empty() {
+        payload.image_ref.trim().to_string()
+    } else if is_github_source {
         format!(
             "ghcr.io/{}/{}",
             github_owner.to_ascii_lowercase(),
@@ -417,9 +446,9 @@ pub async fn import_project(
             name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml,
             memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs,
             github_owner, github_repo, github_branch, root_dir, framework, workflow_path,
-            webhook_secret_hash, webhook_token_encrypted, created_at, updated_at
+            build_mode, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, '.github/workflows/dockdeck.yml', ?16, ?17, ?18, ?18)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, '.github/workflows/dockdeck.yml', ?16, ?17, ?18, ?19, ?19)
         RETURNING id
         "#,
     )
@@ -438,6 +467,7 @@ pub async fn import_project(
     .bind(&github_branch)
     .bind(&root_dir)
     .bind(&framework)
+    .bind(build_mode)
     .bind(&token_hash)
     .bind(&token_encrypted)
     .bind(&now)
@@ -499,6 +529,36 @@ pub async fn import_project(
 
     tx.commit().await?;
 
+    // Best-effort instant GitHub push webhook registration when panel URL is publicly reachable HTTPS
+    if is_github_source && payload.auto_deploy && payload.register_webhook {
+        if let Ok(settings) = load_global_settings(&state).await {
+            let base = settings.panel_tailscale_url.trim().trim_end_matches('/');
+            if base.starts_with("https://") {
+                if let Some(gh_token) = load_github_token(&state.pool, &state.crypto).await {
+                    let hook_url = format!("{}/api/hooks/deploy/{}", base, slug);
+                    match state
+                        .github
+                        .create_repo_webhook(&gh_token, &github_owner, &github_repo, &hook_url, &token)
+                        .await
+                    {
+                        Ok(hook_id) => {
+                            let _ = sqlx::query(
+                                "UPDATE projects SET github_webhook_id = ?1 WHERE id = ?2",
+                            )
+                            .bind(hook_id)
+                            .bind(project_id)
+                            .execute(&state.pool)
+                            .await;
+                        }
+                        Err(err) => {
+                            tracing::debug!(slug = %slug, error = %err, "Skipped GitHub webhook registration; ETag commit poller remains active");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     record_activity(
         &state.pool,
         &slug,
@@ -512,7 +572,12 @@ pub async fn import_project(
     let mut deployment_id: Option<i64> = None;
     if payload.deploy_now {
         let project = load_project_by_slug(&state.pool, &slug).await?;
-        let did = if !project.github_owner.is_empty() && !project.github_repo.is_empty() {
+        let did = if build_mode == "local_buildkit" && is_github_source {
+            state
+                .deploy
+                .trigger_local_github_deploy(project, "import", None)
+                .await?
+        } else if build_mode == "github_actions" && is_github_source {
             state
                 .deploy
                 .trigger_github_deploy(
@@ -609,6 +674,7 @@ pub async fn get_project(
         .into_iter()
         .map(|d| {
             let (status_label, status_class) = format_deploy_status(&d.status);
+            let duration_label = format_duration_ms(d.duration_ms);
             DeploymentView {
                 id: d.id,
                 image_tag: d.image_tag,
@@ -630,6 +696,9 @@ pub async fn get_project(
                     .map(format_timestamp_short)
                     .unwrap_or_else(|| "In progress".to_string()),
                 logs: d.logs,
+                build_mode: d.build_mode,
+                duration_ms: d.duration_ms,
+                duration_label,
             }
         })
         .collect();
@@ -689,6 +758,29 @@ pub async fn update_project(
         payload.github_branch.trim().to_string()
     };
 
+    let next_build_mode = match payload.build_mode.trim() {
+        "local_buildkit" => "local_buildkit".to_string(),
+        "github_actions" => "github_actions".to_string(),
+        "upload" => "upload".to_string(),
+        "prebuilt_image" => "prebuilt_image".to_string(),
+        _ => existing.build_mode.clone(),
+    };
+    let next_image_ref = if next_build_mode == "local_buildkit" || next_build_mode == "upload" {
+        if payload.image_ref.trim().is_empty() || payload.image_ref.starts_with("ghcr.io/") && existing.build_mode == "github_actions" {
+            format!("dockdeck/{}", slug)
+        } else {
+            payload.image_ref.trim().to_string()
+        }
+    } else if next_build_mode == "github_actions" && existing.build_mode != "github_actions" && !existing.github_owner.is_empty() && (payload.image_ref.trim().is_empty() || payload.image_ref.starts_with("dockdeck/")) {
+        format!(
+            "ghcr.io/{}/{}",
+            existing.github_owner.to_ascii_lowercase(),
+            existing.github_repo.to_ascii_lowercase()
+        )
+    } else {
+        payload.image_ref.trim().to_string()
+    };
+
     let mut tx = state.pool.begin().await?;
     sqlx::query(
         r#"
@@ -696,20 +788,21 @@ pub async fn update_project(
         SET name = ?1, github_branch = ?2, root_dir = ?3, image_ref = ?4,
             compose_mode = ?5, custom_compose_yaml = ?6,
             memory_limit_mb = ?7, cpu_limit = ?8,
-            auto_deploy = ?9, auto_deploy_interval_secs = ?10, updated_at = ?11
-        WHERE id = ?12
+            auto_deploy = ?9, auto_deploy_interval_secs = ?10, build_mode = ?11, updated_at = ?12
+        WHERE id = ?13
         "#,
     )
     .bind(payload.name.trim())
     .bind(&branch)
     .bind(payload.root_dir.trim().trim_matches('/'))
-    .bind(payload.image_ref.trim())
+    .bind(&next_image_ref)
     .bind(compose_mode)
     .bind(&payload.custom_compose_yaml)
     .bind(payload.memory_limit_mb)
     .bind(&cpu_str)
     .bind(if payload.auto_deploy { 1i64 } else { 0i64 })
     .bind(payload.auto_deploy_interval_secs.clamp(30, 86_400))
+    .bind(&next_build_mode)
     .bind(Utc::now().to_rfc3339())
     .bind(existing.id)
     .execute(&mut *tx)
@@ -767,11 +860,20 @@ pub async fn deploy_project(
     let project = load_project_by_slug(&state.pool, &slug).await?;
     let payload = body.map(|b| b.0).unwrap_or_default();
 
-    let is_github = !project.github_owner.is_empty()
-        && !project.github_repo.is_empty()
-        && payload.mode != "pull";
+    let has_github = !project.github_owner.is_empty() && !project.github_repo.is_empty();
+    let effective_mode = match payload.mode.trim() {
+        "local_buildkit" => "local_buildkit",
+        "github_actions" | "github" => "github_actions",
+        "pull" => "pull",
+        _ => project.build_mode.as_str(),
+    };
 
-    let deployment_id = if is_github {
+    let deployment_id = if effective_mode == "local_buildkit" && has_github {
+        state
+            .deploy
+            .trigger_local_github_deploy(project, "manual", None)
+            .await?
+    } else if effective_mode == "github_actions" && has_github {
         let wire = payload.wire_files || project.github_auto_wired == 0;
         state
             .deploy
@@ -785,6 +887,258 @@ pub async fn deploy_project(
         };
         state.deploy.trigger_deploy(project, tag, "manual").await?
     };
+
+    Ok(Json(serde_json::json!({
+        "deployment_id": deployment_id
+    })))
+}
+
+pub async fn cancel_deployment(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    validate_slug(&slug)?;
+    let _ = load_project_by_slug(&state.pool, &slug).await?;
+    let cancelled = state.deploy.cancel_active_deploy(&slug);
+    Ok(Json(serde_json::json!({ "cancelled": cancelled })))
+}
+
+#[derive(Serialize)]
+pub struct DropInspectionResponse {
+    pub framework: String,
+    pub framework_label: String,
+    pub has_dockerfile: bool,
+    pub has_compose_yml: bool,
+    pub detected_port: u16,
+    pub env_example_keys: Vec<String>,
+    pub package_manager: String,
+    pub file_count: usize,
+}
+
+pub async fn inspect_drop(body: Bytes) -> AppResult<Json<DropInspectionResponse>> {
+    if body.is_empty() {
+        return Err(AppError::Validation("Uploaded archive is empty".into()));
+    }
+    let temp_dir = std::env::temp_dir().join(format!(
+        "dockdeck_inspect_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let bytes_vec = body.to_vec();
+    let dir_clone = temp_dir.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<DropInspectionResponse> {
+        let info = extract_archive_bytes(&bytes_vec, &dir_clone)?;
+        let insp = inspect_local_dir(&dir_clone)?;
+        let _ = std::fs::remove_dir_all(&dir_clone);
+        Ok(DropInspectionResponse {
+            framework: insp.framework.key().to_string(),
+            framework_label: insp.framework.label().to_string(),
+            has_dockerfile: insp.has_dockerfile,
+            has_compose_yml: insp.has_compose_yml,
+            detected_port: insp.detected_port,
+            env_example_keys: insp.env_example_keys,
+            package_manager: insp.package_manager,
+            file_count: info.file_count,
+        })
+    })
+    .await
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("Inspect task panicked: {}", e)))?;
+
+    let resp = res.map_err(|e| AppError::Validation(e.to_string()))?;
+    Ok(Json(resp))
+}
+
+#[derive(Deserialize)]
+pub struct DropCreateMeta {
+    pub name: String,
+    pub slug: String,
+    #[serde(default)]
+    pub subdomain: String,
+    #[serde(default = "default_port")]
+    pub internal_port: i64,
+    #[serde(default = "default_framework")]
+    pub framework: String,
+    #[serde(default)]
+    pub root_dir: String,
+    pub memory_limit_mb: Option<i64>,
+    #[serde(default)]
+    pub cpu_limit: String,
+    #[serde(default)]
+    pub env_vars: Vec<InlineEnvInput>,
+    #[serde(default)]
+    pub label: String,
+}
+
+pub async fn create_drop_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<serde_json::Value>> {
+    if body.is_empty() {
+        return Err(AppError::Validation("Uploaded archive is empty".into()));
+    }
+    let meta_hdr = headers
+        .get("x-dockdeck-meta")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::Validation("Missing X-DockDeck-Meta header".into()))?;
+    let decoded_meta = urlencoding::decode(meta_hdr)
+        .map_err(|_| AppError::Validation("Invalid X-DockDeck-Meta encoding".into()))?;
+    let meta: DropCreateMeta = serde_json::from_str(&decoded_meta)
+        .map_err(|e| AppError::Validation(format!("Invalid X-DockDeck-Meta JSON: {}", e)))?;
+
+    let name = meta.name.trim().to_string();
+    let slug = meta.slug.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return Err(AppError::Validation("Project name is required".into()));
+    }
+    validate_slug(&slug)?;
+
+    let route = RouteInput {
+        subdomain: meta.subdomain.clone(),
+        container_service: "app".to_string(),
+        internal_port: meta.internal_port,
+    };
+    validate_routes(&state.pool, &[route.clone()], None).await?;
+
+    let cpu_str = meta.cpu_limit.trim().to_string();
+    if !cpu_str.is_empty() {
+        parse_cpu_limit(&cpu_str)?;
+    }
+    if let Some(mem) = meta.memory_limit_mb {
+        parse_memory_limit_mb(&mem.to_string())?;
+    }
+    for ev in &meta.env_vars {
+        validate_env_key(ev.key.trim())?;
+    }
+
+    let framework = DetectedFramework::from_key(&meta.framework)
+        .key()
+        .to_string();
+    let image_ref = format!("dockdeck/{}", slug);
+    let token = generate_webhook_token();
+    let token_hash = hash_token(&token);
+    let token_encrypted = state
+        .crypto
+        .encrypt(&token)
+        .map_err(AppError::Internal)?;
+    let now = Utc::now().to_rfc3339();
+
+    let mut tx = state.pool.begin().await?;
+    let project_id = sqlx::query_scalar::<_, i64>(
+        r#"
+        INSERT INTO projects (
+            name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml,
+            memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs,
+            github_owner, github_repo, github_branch, root_dir, framework, workflow_path,
+            build_mode, webhook_secret_hash, webhook_token_encrypted, created_at, updated_at
+        )
+        VALUES (?1, ?2, '', ?3, 'simple_image', '', ?4, ?5, 0, 60, '', '', 'main', ?6, ?7, '.github/workflows/dockdeck.yml', 'upload', ?8, ?9, ?10, ?10)
+        RETURNING id
+        "#,
+    )
+    .bind(&name)
+    .bind(&slug)
+    .bind(&image_ref)
+    .bind(meta.memory_limit_mb)
+    .bind(&cpu_str)
+    .bind(meta.root_dir.trim().trim_matches('/'))
+    .bind(&framework)
+    .bind(&token_hash)
+    .bind(&token_encrypted)
+    .bind(&now)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        if e.to_string().contains("UNIQUE") {
+            AppError::Conflict(format!("A project with slug '{}' already exists", slug))
+        } else {
+            AppError::Database(e)
+        }
+    })?;
+
+    let sub = normalize_subdomain(&route.subdomain);
+    sqlx::query(
+        "INSERT INTO project_routes (project_id, subdomain, container_service, internal_port) VALUES (?1, ?2, 'app', ?3)",
+    )
+    .bind(project_id)
+    .bind(&sub)
+    .bind(route.internal_port)
+    .execute(&mut *tx)
+    .await?;
+
+    for ev in &meta.env_vars {
+        let enc = state
+            .crypto
+            .encrypt(&ev.value)
+            .map_err(AppError::Internal)?;
+        sqlx::query(
+            r#"
+            INSERT INTO env_vars (project_id, key, value_encrypted, is_build_arg)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(project_id, key) DO UPDATE SET
+                value_encrypted = excluded.value_encrypted,
+                is_build_arg = excluded.is_build_arg
+            "#,
+        )
+        .bind(project_id)
+        .bind(ev.key.trim())
+        .bind(&enc)
+        .bind(if ev.is_build_arg { 1i64 } else { 0i64 })
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    record_activity(
+        &state.pool,
+        &slug,
+        "project_create",
+        "drag_drop",
+        &format!("Created Drag & Drop project '{}' ({})", name, slug),
+        "ok",
+    )
+    .await;
+
+    let project = load_project_by_slug(&state.pool, &slug).await?;
+    let label = if meta.label.trim().is_empty() {
+        format!("Drop bundle ({:.1} KB)", body.len() as f64 / 1024.0)
+    } else {
+        meta.label.trim().to_string()
+    };
+    let deployment_id = state
+        .deploy
+        .trigger_upload_deploy(project, body.to_vec(), label, "drag_drop")
+        .await?;
+
+    Ok(Json(serde_json::json!({
+        "slug": slug,
+        "deployment_id": deployment_id
+    })))
+}
+
+pub async fn upload_redeploy(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<serde_json::Value>> {
+    validate_slug(&slug)?;
+    if body.is_empty() {
+        return Err(AppError::Validation("Uploaded archive is empty".into()));
+    }
+    let project = load_project_by_slug(&state.pool, &slug).await?;
+    let label = headers
+        .get("x-dockdeck-label")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| urlencoding::decode(s).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("Drop bundle ({:.1} KB)", body.len() as f64 / 1024.0));
+
+    let deployment_id = state
+        .deploy
+        .trigger_upload_deploy(project, body.to_vec(), label, "drag_drop")
+        .await?;
 
     Ok(Json(serde_json::json!({
         "deployment_id": deployment_id
@@ -1381,6 +1735,7 @@ pub async fn build_project_cards(
             p.repo_url.clone()
         };
 
+        let build_mode_label = format_build_mode(&p.build_mode).to_string();
         cards.push(ProjectCardView {
             id: p.id,
             name: p.name,
@@ -1406,6 +1761,8 @@ pub async fn build_project_cards(
             last_commit_sha,
             last_commit_message,
             is_deploying,
+            build_mode: p.build_mode,
+            build_mode_label,
         });
     }
 

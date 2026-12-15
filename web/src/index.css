@@ -2,34 +2,41 @@
 @import "./styles/motion.css";
 
 /* ============================================================================
-   DockDeck — 21st.dev Darkmatter Architecture (Obsidian Carbon + Copper + Teal)
+   DockDeck — Precision Signal Control Plane (Pure Carbon + Alabaster)
+   Every color has a strict role:
+   - Ink (--dd-primary)     : High-contrast authoritative operator CTAs
+   - Vermilion (--dd-accent): Active nav pip, focus rings, drop lock, CPU curve
+   - Steel Cyan (--dd-teal) : Stateful databases, memory/disk, BuildKit cache
+   - Jade (--dd-emerald)    : Verified live runtime & Start action
+   - Ochre (--dd-amber)     : Active build transitions, Restart, warnings
+   - Rose (--dd-crimson)    : Failures, Stop, Delete, Cancel
    ============================================================================ */
 :root {
-  --dd-rail: #121113;
-  --dd-canvas: #f2f1ee;
+  --dd-rail: #141416;
+  --dd-canvas: #f3f3f4;
   --dd-surface: #ffffff;
-  --dd-surface-hover: #faf9f7;
-  --dd-well: #e9e7e2;
-  --dd-border: rgba(18, 17, 19, 0.11);
-  --dd-border-strong: rgba(18, 17, 19, 0.2);
-  --dd-ink: #141316;
-  --dd-soft: #3b393e;
-  --dd-muted: #69656c;
-  --dd-faint: #8f8a92;
-  --dd-primary: #d87943;
-  --dd-primary-hover: #c56a36;
+  --dd-surface-hover: #f8f8f9;
+  --dd-well: #eaeaec;
+  --dd-border: rgba(17, 17, 19, 0.09);
+  --dd-border-strong: rgba(17, 17, 19, 0.18);
+  --dd-ink: #111113;
+  --dd-soft: #38383d;
+  --dd-muted: #65656d;
+  --dd-faint: #8f8f98;
+  --dd-primary: #141416;
+  --dd-primary-hover: #27272b;
   --dd-primary-ink: #ffffff;
-  --dd-accent: #d87943;
-  --dd-accent-hover: #c56a36;
-  --dd-accent-soft: #e78a53;
-  --dd-teal: #486c6c;
-  --dd-sand: #f0b87d;
-  --dd-emerald: #10b981;
-  --dd-amber: #d97706;
-  --dd-crimson: #dc2626;
-  --dd-shadow-card: 0 1px 2px rgba(18, 17, 19, 0.05), 0 6px 18px -12px rgba(18, 17, 19, 0.14);
+  --dd-accent: #e5381b;
+  --dd-accent-hover: #c92d13;
+  --dd-accent-soft: #f25438;
+  --dd-teal: #0369a1;
+  --dd-sand: #fca5a5;
+  --dd-emerald: #15803d;
+  --dd-amber: #b45309;
+  --dd-crimson: #be123c;
+  --dd-shadow-card: 0 1px 2px rgba(17, 17, 19, 0.04);
 
-  /* Backwards-compatible aliases consumed across pages */
+  /* Aliases consumed across pages */
   --nf-page: var(--dd-canvas);
   --nf-paper: var(--dd-surface);
   --nf-card: var(--dd-surface-hover);
@@ -47,52 +54,61 @@
   --nf-accent-live: var(--dd-emerald);
   --nf-amber: var(--dd-amber);
   --nf-crimson: var(--dd-crimson);
-  --nf-sans: "Geist", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --nf-display: "Instrument Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --nf-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --nf-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: light;
 }
 
 html[data-theme="dark"] {
-  --dd-rail: #0c0b0d;
-  --dd-canvas: #121113;
-  --dd-surface: #18171a;
-  --dd-surface-hover: #211f24;
-  --dd-well: #111013;
-  --dd-border: rgba(255, 255, 255, 0.08);
-  --dd-border-strong: rgba(255, 255, 255, 0.15);
-  --dd-ink: #f1efed;
-  --dd-soft: #c8c4be;
-  --dd-muted: #8f8a84;
-  --dd-faint: #65615c;
-  --dd-primary: #e78a53;
-  --dd-primary-hover: #f09a66;
-  --dd-primary-ink: #121113;
-  --dd-accent: #e78a53;
-  --dd-accent-hover: #f09a66;
-  --dd-accent-soft: #fbcb97;
-  --dd-teal: #5f8787;
-  --dd-sand: #fbcb97;
-  --dd-emerald: #34d399;
-  --dd-amber: #f59e0b;
-  --dd-crimson: #f87171;
-  --dd-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 28px -18px rgba(0, 0, 0, 0.72);
+  --dd-rail: #141416;
+  --dd-canvas: #19191b;
+  --dd-surface: #202023;
+  --dd-surface-hover: #27272b;
+  --dd-well: #161618;
+  --dd-border: rgba(255, 255, 255, 0.085);
+  --dd-border-strong: rgba(255, 255, 255, 0.16);
+  --dd-ink: #f4f4f5;
+  --dd-soft: #c8c8cd;
+  --dd-muted: #8a8a93;
+  --dd-faint: #62626b;
+  --dd-primary: #f4f4f5;
+  --dd-primary-hover: #ffffff;
+  --dd-primary-ink: #111113;
+  --dd-accent: #f25438;
+  --dd-accent-hover: #ff6b4f;
+  --dd-accent-soft: #fda492;
+  --dd-teal: #38bdf8;
+  --dd-sand: #fda492;
+  --dd-emerald: #2ec27e;
+  --dd-amber: #eab308;
+  --dd-crimson: #fb7185;
+  --dd-shadow-card: none;
   color-scheme: dark;
 }
 
-html,
-body {
-  background-color: var(--dd-rail);
-  color: var(--dd-ink);
-  font-family: var(--nf-sans);
-  caret-color: var(--dd-accent);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+@layer base {
+  html,
+  body {
+    background-color: var(--dd-canvas);
+    color: var(--dd-ink);
+    font-family: var(--nf-sans);
+    caret-color: var(--dd-accent);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--nf-display);
+    letter-spacing: -0.02em;
+  }
 }
 
 ::selection {
-  background-color: rgba(231, 138, 83, 0.24);
+  background-color: rgba(242, 84, 56, 0.22);
   color: var(--dd-ink);
 }
 
@@ -104,24 +120,6 @@ pre,
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
-}
-
-/* Darkmatter Carbon Technical Grid for Outer Rail & Hardware Headers */
-.bg-rail-grid {
-  background-color: var(--dd-rail);
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-/* Subtle architectural stone dot matrix on inset canvas */
-.bg-canvas-dots {
-  background-image: radial-gradient(rgba(18, 17, 19, 0.06) 1px, transparent 1px);
-  background-size: 20px 20px;
-}
-html[data-theme="dark"] .bg-canvas-dots {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
 }
 
 .no-scrollbar {
@@ -144,14 +142,37 @@ html[data-theme="dark"] .bg-canvas-dots {
   border-radius: 9999px;
 }
 
-/* 3-Tier Surface Architecture (layered so Tailwind border-t-[3px] accent rules win cleanly) */
+/* 3-Tier Surface Architecture + Precision Registration Frame */
 @layer components {
   .surface-card,
   .nf-paper {
     background-color: var(--dd-surface);
     border: 1px solid var(--dd-border);
-    border-radius: 0.75rem;
+    border-radius: 0.625rem;
     box-shadow: var(--dd-shadow-card);
+  }
+
+  /* Signature Move: Architectural 1px stage frame with 5px Signal Vermilion registration pins */
+  .dd-stage-frame {
+    position: relative;
+  }
+  .dd-stage-frame::before,
+  .dd-stage-frame::after {
+    content: "";
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    background-color: var(--dd-accent);
+    z-index: 4;
+    pointer-events: none;
+  }
+  .dd-stage-frame::before {
+    top: -3px;
+    left: -3px;
+  }
+  .dd-stage-frame::after {
+    bottom: -3px;
+    right: -3px;
   }
 
   .nf-card {
@@ -171,7 +192,7 @@ html[data-theme="dark"] .bg-canvas-dots {
     position: relative;
   }
 
-  /* Architectural Left-Bar Ledger Tags (zero rounded-full pills) */
+  /* Architectural Left-Bar Ledger Tags (clean sans, zero rounded-full pills) */
   .ledger-tag {
     display: inline-flex;
     align-items: center;
@@ -180,59 +201,68 @@ html[data-theme="dark"] .bg-canvas-dots {
     border: 1px solid var(--dd-border-strong);
     border-left-width: 3px;
     padding: 0.15rem 0.5rem;
-    font-family: var(--nf-mono);
+    font-family: var(--nf-sans);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: 600;
     line-height: 1.3;
-    letter-spacing: -0.01em;
     white-space: nowrap;
     background-color: var(--dd-well);
     color: var(--dd-soft);
   }
   .ledger-tag-emerald {
-    border-color: rgba(52, 211, 153, 0.28);
+    border-color: rgba(21, 128, 61, 0.25);
     border-left-color: var(--dd-emerald);
-    background-color: rgba(16, 185, 129, 0.11);
-    color: #065f46;
+    background-color: rgba(21, 128, 61, 0.09);
+    color: #166534;
   }
   html[data-theme="dark"] .ledger-tag-emerald {
-    color: #34d399;
+    border-color: rgba(46, 194, 126, 0.28);
+    background-color: rgba(46, 194, 126, 0.12);
+    color: #4ade80;
   }
   .ledger-tag-amber {
-    border-color: rgba(245, 158, 11, 0.32);
+    border-color: rgba(180, 83, 9, 0.28);
     border-left-color: var(--dd-amber);
-    background-color: rgba(245, 158, 11, 0.12);
+    background-color: rgba(180, 83, 9, 0.09);
     color: #92400e;
   }
   html[data-theme="dark"] .ledger-tag-amber {
-    color: #fbbf24;
+    border-color: rgba(234, 179, 8, 0.30);
+    background-color: rgba(234, 179, 8, 0.12);
+    color: #facc15;
   }
   .ledger-tag-crimson {
-    border-color: rgba(248, 113, 113, 0.32);
+    border-color: rgba(190, 18, 60, 0.28);
     border-left-color: var(--dd-crimson);
-    background-color: rgba(239, 68, 68, 0.11);
-    color: #991b1b;
+    background-color: rgba(190, 18, 60, 0.09);
+    color: #9f1239;
   }
   html[data-theme="dark"] .ledger-tag-crimson {
-    color: #f87171;
+    border-color: rgba(251, 113, 133, 0.30);
+    background-color: rgba(251, 113, 133, 0.12);
+    color: #fda4af;
   }
   .ledger-tag-cyan {
-    border-color: rgba(231, 138, 83, 0.32);
+    border-color: rgba(229, 56, 27, 0.26);
     border-left-color: var(--dd-accent);
-    background-color: rgba(231, 138, 83, 0.11);
-    color: #9a471b;
+    background-color: rgba(229, 56, 27, 0.08);
+    color: #b91c1c;
   }
   html[data-theme="dark"] .ledger-tag-cyan {
-    color: #f0a171;
+    border-color: rgba(242, 84, 56, 0.30);
+    background-color: rgba(242, 84, 56, 0.12);
+    color: #fda492;
   }
   .ledger-tag-teal {
-    border-color: rgba(95, 135, 135, 0.35);
+    border-color: rgba(3, 105, 161, 0.28);
     border-left-color: var(--dd-teal);
-    background-color: rgba(95, 135, 135, 0.14);
-    color: #315050;
+    background-color: rgba(3, 105, 161, 0.09);
+    color: #075985;
   }
   html[data-theme="dark"] .ledger-tag-teal {
-    color: #8cb6b6;
+    border-color: rgba(56, 189, 248, 0.30);
+    background-color: rgba(56, 189, 248, 0.12);
+    color: #7dd3fc;
   }
   .ledger-tag-slate {
     border-color: var(--dd-border-strong);
@@ -253,7 +283,7 @@ html[data-theme="dark"] .bg-canvas-dots {
     padding: 0.45rem 2.25rem 0.45rem 0.75rem;
     font-size: 0.8125rem;
     line-height: 1.4;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='%238f8a84' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='%238a8a93' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.75rem center;
     background-size: 14px 14px;
@@ -268,7 +298,7 @@ html[data-theme="dark"] .bg-canvas-dots {
   select:not([multiple]):focus {
     outline: none;
     border-color: var(--dd-accent);
-    box-shadow: 0 0 0 3px rgba(231, 138, 83, 0.18);
+    box-shadow: 0 0 0 3px rgba(242, 84, 56, 0.18);
   }
 
   /* Inputs & Icon-Input Flex Groups (structural anti-overlap) */
@@ -288,7 +318,7 @@ html[data-theme="dark"] .bg-canvas-dots {
   .nf-input:focus {
     outline: none;
     border-color: var(--dd-accent);
-    box-shadow: 0 0 0 3px rgba(231, 138, 83, 0.18);
+    box-shadow: 0 0 0 3px rgba(242, 84, 56, 0.18);
   }
 
   .nf-input-group {
@@ -306,10 +336,28 @@ html[data-theme="dark"] .bg-canvas-dots {
   }
   .nf-input-group:focus-within {
     border-color: var(--dd-accent);
-    box-shadow: 0 0 0 3px rgba(231, 138, 83, 0.18);
+    box-shadow: 0 0 0 3px rgba(242, 84, 56, 0.18);
   }
 
-  /* Tactile buttons (background-color excluded from transition so theme switching never flashes) */
+  /* Drag & Drop Deployment Staging Zone */
+  .dd-dropzone {
+    border: 1.5px dashed var(--dd-border-strong);
+    border-radius: 0.625rem;
+    background-color: var(--dd-well);
+    transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+  }
+  .dd-dropzone:hover {
+    border-color: var(--dd-accent);
+    background-color: var(--dd-surface-hover);
+  }
+  .dd-dropzone-active {
+    border-style: solid;
+    border-color: var(--dd-accent);
+    background-color: rgba(242, 84, 56, 0.08);
+    box-shadow: 0 0 0 3px rgba(242, 84, 56, 0.16);
+  }
+
+  /* Tactile buttons */
   .nf-btn {
     display: inline-flex;
     align-items: center;
@@ -344,100 +392,84 @@ html[data-theme="dark"] .bg-canvas-dots {
     background-color: var(--dd-primary);
     color: var(--dd-primary-ink);
     border-color: var(--dd-primary);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
   }
   .nf-btn-primary:hover:not(:disabled) {
     background-color: var(--dd-primary-hover);
   }
   .nf-btn-accent {
-    background-color: var(--dd-teal);
+    background-color: var(--dd-accent);
     color: #ffffff;
-    border-color: var(--dd-teal);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    border-color: var(--dd-accent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
   }
   .nf-btn-accent:hover:not(:disabled) {
-    opacity: 0.92;
+    background-color: var(--dd-accent-hover);
   }
   .nf-btn-secondary {
     background-color: var(--dd-surface);
     color: var(--dd-ink);
     border-color: var(--dd-border-strong);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   }
   .nf-btn-secondary:hover:not(:disabled) {
     background-color: var(--dd-surface-hover);
   }
   .nf-btn-success {
-    background-color: rgba(16, 185, 129, 0.12);
-    color: #047857;
-    border-color: rgba(16, 185, 129, 0.36);
+    background-color: rgba(21, 128, 61, 0.11);
+    color: #15803d;
+    border-color: rgba(21, 128, 61, 0.32);
   }
   html[data-theme="dark"] .nf-btn-success {
-    color: #34d399;
-    border-color: rgba(52, 211, 153, 0.36);
+    background-color: rgba(46, 194, 126, 0.12);
+    color: #4ade80;
+    border-color: rgba(46, 194, 126, 0.34);
   }
   .nf-btn-success:hover:not(:disabled) {
-    background-color: rgba(16, 185, 129, 0.22);
+    background-color: rgba(46, 194, 126, 0.20);
   }
 
   .nf-btn-warning {
-    background-color: rgba(245, 158, 11, 0.13);
+    background-color: rgba(180, 83, 9, 0.11);
     color: #b45309;
-    border-color: rgba(217, 119, 6, 0.38);
+    border-color: rgba(180, 83, 9, 0.32);
   }
   html[data-theme="dark"] .nf-btn-warning {
-    color: #fbbf24;
-    border-color: rgba(245, 158, 11, 0.38);
+    background-color: rgba(234, 179, 8, 0.12);
+    color: #facc15;
+    border-color: rgba(234, 179, 8, 0.34);
   }
   .nf-btn-warning:hover:not(:disabled) {
-    background-color: rgba(245, 158, 11, 0.24);
+    background-color: rgba(234, 179, 8, 0.20);
   }
 
   .nf-btn-danger {
-    background-color: rgba(220, 38, 38, 0.12);
-    color: #b91c1c;
-    border-color: rgba(220, 38, 38, 0.36);
+    background-color: rgba(190, 18, 60, 0.10);
+    color: #be123c;
+    border-color: rgba(190, 18, 60, 0.32);
   }
   html[data-theme="dark"] .nf-btn-danger {
-    color: #f87171;
-    border-color: rgba(248, 113, 113, 0.38);
+    background-color: rgba(251, 113, 133, 0.12);
+    color: #fda4af;
+    border-color: rgba(251, 113, 133, 0.34);
   }
   .nf-btn-danger:hover:not(:disabled) {
-    background-color: rgba(220, 38, 38, 0.22);
+    background-color: rgba(251, 113, 133, 0.20);
   }
 }
 
-/* Micro-animations for 21st.dev pipeline & live indicators */
 @keyframes dd-pulse-soft {
   0%, 100% {
-    opacity: 0.25;
+    opacity: 0.3;
   }
   50% {
     opacity: 1;
   }
 }
 
-@keyframes dd-beam-slide {
-  0% {
-    transform: translateX(-100%);
-    opacity: 0;
-  }
-  20% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateX(260%);
-    opacity: 0;
-  }
-}
-
 @keyframes dd-ticker-in {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -449,12 +481,8 @@ html[data-theme="dark"] .bg-canvas-dots {
   animation: dd-pulse-soft 1.8s ease-in-out infinite;
 }
 
-.dd-beam {
-  animation: dd-beam-slide 1.8s var(--ease-expo) infinite;
-}
-
 .dd-ticker-in {
-  animation: dd-ticker-in 260ms var(--ease-expo) both;
+  animation: dd-ticker-in 240ms var(--ease-expo) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

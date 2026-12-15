@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useId, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
-  Box,
+  ArrowUpRight,
   Database,
-  ExternalLink,
   GitBranch,
-  Globe,
-  Layers,
+  LayoutGrid,
+  List,
   Play,
   Plus,
   RefreshCw,
   RotateCw,
+  Search,
   Square,
   TerminalSquare,
 } from "lucide-react";
@@ -21,15 +21,62 @@ import {
   Frame,
   LedgerTag,
   ledgerVariantFromClass,
+  SlidingTabs,
   useToast,
 } from "../components/InkPrimitives";
 import { ProgressMetricCard } from "../components/ProgressMetricCard";
-import { OverviewPipelineCard } from "../components/DeployPipelineVisualizer";
+
+function MicroSparkline({
+  values,
+  stroke,
+}: {
+  values: number[];
+  stroke: string;
+}) {
+  const gradId = useId().replace(/:/g, "");
+  const pts = values.length > 1 ? values.slice(-24) : [0, values[0] ?? 0];
+  const max = Math.max(100, ...pts);
+  const w = 68;
+  const h = 24;
+  const coords = pts.map((v, i) => {
+    const x = (i / Math.max(1, pts.length - 1)) * w;
+    const y = h - 2 - (Math.max(0, v) / max) * (h - 5);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const polyline = coords.join(" ");
+  const area = `0,${h} ${polyline} ${w},${h}`;
+
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 overflow-visible" aria-hidden="true">
+      <defs>
+        <linearGradient id={`ms-${gradId}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.22" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
+        </linearGradient>
+      </defs>
+      <polygon points={area} fill={`url(#ms-${gradId})`} />
+      <polyline
+        points={polyline}
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 function barFillClass(pct: number, fallbackColor: string): string {
   if (pct >= 90) return "bg-[var(--dd-crimson)]";
   if (pct >= 72) return "bg-[var(--dd-amber)]";
   return fallbackColor;
+}
+
+function buildModeTagVariant(mode: string): "teal" | "cyan" | "slate" {
+  if (mode === "local_buildkit") return "teal";
+  if (mode === "upload") return "cyan";
+  return "slate";
 }
 
 export function OverviewPage({
@@ -46,6 +93,8 @@ export function OverviewPage({
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [sortBy, setSortBy] = useState("name");
+  const [fleetLayout, setFleetLayout] = useState<"table" | "grid">("table");
+  const [chartMetric, setChartMetric] = useState<"cpu" | "ram">("cpu");
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -126,11 +175,12 @@ export function OverviewPage({
   if (loading && !data) {
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="h-56 surface-card animate-pulse" />
-          <div className="h-56 surface-card animate-pulse" />
+        <div className="h-24 surface-card animate-pulse" />
+        <div className="h-64 surface-card animate-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-7 h-56 surface-card animate-pulse" />
+          <div className="lg:col-span-5 h-56 surface-card animate-pulse" />
         </div>
-        <div className="h-56 surface-card animate-pulse" />
       </div>
     );
   }
@@ -139,132 +189,89 @@ export function OverviewPage({
 
   return (
     <div className="space-y-6">
-      {/* Quick Context Toolbar */}
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="text-xs font-mono text-[var(--dd-muted)]">
-          Wildcard Ingress:{" "}
-          <span className="font-semibold text-[var(--dd-ink)]">*.{data.base_domain}</span>
-          {" · "}
-          <span>{data.telemetry.machine_os}</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={load} size="sm">
-            <RefreshCw size={13} />
-            <span>Refresh</span>
-          </Button>
-          <Link to="/databases" className="nf-btn nf-btn-secondary nf-btn-sm">
-            <Database size={13} />
-            <span>Databases ({data.managed_databases_count})</span>
-          </Link>
-        </div>
-      </div>
-
-      {/* 2-Column Signature 21st.dev ProgressMetricCard Hero Telemetry */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <ProgressMetricCard
-          title="Host CPU Load"
-          headline={`${data.telemetry.cpu_percent.toFixed(1)}%`}
-          subtitle={
-            data.peak_temp_c
-              ? `Thermal peak ${data.peak_temp_c.toFixed(0)}°C · ${data.telemetry.machine_model}`
-              : data.telemetry.machine_model
-          }
-          unit="%"
-          accent="copper"
-          data={cpuSeries}
-          fallbackValue={data.telemetry.cpu_percent}
-          deltaLabel="vs 1h window"
-        />
-
-        <ProgressMetricCard
-          title="Host Memory"
-          headline={`${data.telemetry.ram_used_gb.toFixed(1)} GB`}
-          subtitle={`${data.telemetry.ram_percent}% of ${data.telemetry.ram_total_gb.toFixed(1)} GB · ${data.telemetry.disk_free_gb.toFixed(0)} GB disk free`}
-          unit="%"
-          accent="teal"
-          data={ramSeries}
-          fallbackValue={data.telemetry.ram_percent}
-          deltaLabel="vs 1h window"
-        />
-      </div>
-
-      {/* Compact Architectural Status Ledger Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="surface-card p-3.5 flex items-center justify-between gap-2 min-w-0">
-          <div className="min-w-0">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--dd-muted)]">
-              Apps Running
-            </div>
-            <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--dd-ink)]">
-              {data.running_projects}{" "}
-              <span className="text-xs font-normal text-[var(--dd-muted)]">/ {data.total_projects}</span>
-            </div>
-          </div>
-          <Layers size={16} className="text-[var(--dd-accent)] shrink-0" />
-        </div>
-
-        <div className="surface-card p-3.5 flex items-center justify-between gap-2 min-w-0">
-          <div className="min-w-0">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--dd-muted)]">
-              Databases
-            </div>
-            <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--dd-ink)]">
-              {data.managed_databases_count}{" "}
-              <span className="text-xs font-normal text-[var(--dd-muted)]">managed</span>
-            </div>
-          </div>
-          <Database size={16} className="text-[var(--dd-teal)] shrink-0" />
-        </div>
-
-        <div className="surface-card p-3.5 flex items-center justify-between gap-2 min-w-0">
-          <div className="min-w-0">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--dd-muted)]">
-              Host Containers
-            </div>
-            <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--dd-ink)]">
-              {data.host_running_containers}{" "}
+      {/* Band 1: Unified 4-Cell Hairline Telemetry Strip (compact above-the-fold status) */}
+      <div className="surface-card overflow-hidden grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--dd-border)]">
+        <div className="p-4 flex items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-medium text-[var(--dd-muted)]">Live deployments</div>
+            <div className="text-xl font-semibold tabular-nums text-[var(--dd-ink)]">
+              {data.running_projects}
               <span className="text-xs font-normal text-[var(--dd-muted)]">
-                / {data.host_total_containers}
+                {" "}
+                / {data.total_projects}
               </span>
             </div>
+            <div className="text-[11px] text-[var(--dd-faint)] truncate">
+              {data.telemetry.machine_os}
+            </div>
           </div>
-          <Box size={16} className="text-[var(--dd-emerald)] shrink-0" />
+          <span
+            className={`h-2.5 w-2.5 rounded-[2px] shrink-0 ${
+              data.running_projects > 0 ? "bg-[var(--dd-emerald)]" : "bg-[var(--dd-faint)]"
+            }`}
+          />
         </div>
 
-        <div className="surface-card p-3.5 flex items-center justify-between gap-2 min-w-0">
-          <div className="min-w-0">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--dd-muted)]">
-              Ingress Domain
+        <div className="p-4 flex items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-medium text-[var(--dd-muted)]">Host CPU</div>
+            <div className="text-xl font-semibold tabular-nums text-[var(--dd-ink)]">
+              {data.telemetry.cpu_percent.toFixed(1)}%
             </div>
-            <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--dd-ink)] truncate">
+            <div className="text-[11px] text-[var(--dd-faint)] truncate">
+              {data.peak_temp_c
+                ? `${data.peak_temp_c.toFixed(0)}°C thermal peak`
+                : data.telemetry.machine_model}
+            </div>
+          </div>
+          <MicroSparkline
+            values={cpuSeries.map((p) => p.value)}
+            stroke="var(--dd-accent)"
+          />
+        </div>
+
+        <div className="p-4 flex items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-medium text-[var(--dd-muted)]">Host memory</div>
+            <div className="text-xl font-semibold tabular-nums text-[var(--dd-ink)]">
+              {data.telemetry.ram_used_gb.toFixed(1)}{" "}
+              <span className="text-xs font-normal text-[var(--dd-muted)]">GB</span>
+            </div>
+            <div className="text-[11px] text-[var(--dd-faint)] tabular-nums truncate">
+              {data.telemetry.ram_percent}% used, {data.telemetry.disk_free_gb.toFixed(0)} GB disk free
+            </div>
+          </div>
+          <MicroSparkline
+            values={ramSeries.map((p) => p.value)}
+            stroke="var(--dd-teal)"
+          />
+        </div>
+
+        <div className="p-4 flex items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-medium text-[var(--dd-muted)]">Ingress & data</div>
+            <div className="font-mono text-xs font-semibold text-[var(--dd-ink)] truncate pt-1">
               *.{data.base_domain}
             </div>
+            <div className="flex items-center gap-2 pt-0.5 text-[11px] text-[var(--dd-teal)]">
+              <Database size={12} className="shrink-0" />
+              <Link to="/databases" className="hover:underline truncate">
+                {data.managed_databases_count} managed databases
+              </Link>
+            </div>
           </div>
-          <Globe size={16} className="text-[var(--dd-accent-soft)] shrink-0" />
+          <Button onClick={load} size="sm" variant="secondary" title="Refresh telemetry">
+            <RefreshCw size={13} />
+          </Button>
         </div>
       </div>
-
-      {/* 21st.dev Live Delivery Pipeline Visualizer */}
-      <OverviewPipelineCard
-        baseDomain={data.base_domain}
-        totalProjects={data.total_projects}
-        runningProjects={data.running_projects}
-        managedDatabasesCount={data.managed_databases_count}
-        hostRunningContainers={data.host_running_containers}
-        hostTotalContainers={data.host_total_containers}
-        hostHealthPercent={data.host_health_percent}
-        dockerConnected={data.telemetry.docker_connected}
-        githubConnected={Boolean(auth?.github_connected)}
-        githubUsername={auth?.github_username || ""}
-        recentEvents={data.recent_events}
-      />
 
       {/* Anomaly Banner (only when real anomalies exist) */}
       {data.anomalies.length > 0 && (
-        <Frame topAccent="amber" className="p-4 sm:p-5 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[var(--dd-amber)]">
-            <AlertTriangle size={14} />
-            <span>Active Host Anomalies ({data.anomalies.length})</span>
+        <Frame topAccent="amber" className="p-4 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--dd-amber)]">
+            <AlertTriangle size={14} className="shrink-0" />
+            <span>Active host alerts ({data.anomalies.length})</span>
           </div>
           <div className="grid gap-2.5 sm:grid-cols-2">
             {data.anomalies.map((a) => (
@@ -281,7 +288,9 @@ export function OverviewPage({
                       {a.title}
                     </span>
                   </div>
-                  <p className="text-xs text-[var(--dd-muted)] leading-relaxed break-words">{a.detail}</p>
+                  <p className="text-xs text-[var(--dd-muted)] leading-relaxed break-words">
+                    {a.detail}
+                  </p>
                 </div>
                 {a.action_href && a.action_label && (
                   <Link
@@ -297,23 +306,28 @@ export function OverviewPage({
         </Frame>
       )}
 
-      {/* Managed Projects Fleet */}
-      <Frame className="p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+      {/* Band 2: Primary Focal Stage — Deployments Fleet */}
+      <Frame stageFrame className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <h2 className="text-base font-semibold text-[var(--dd-ink)]">Deployed Applications</h2>
+            <h2 className="text-base font-semibold text-[var(--dd-ink)]">
+              Deployed applications
+            </h2>
             <p className="text-xs text-[var(--dd-muted)]">
-              Projects built via GitHub Actions or pulled from container registries.
+              Local BuildKit, Drag & Drop bundles, GitHub Actions, and prebuilt images routed via Traefik.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <input
-              type="text"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Filter name, repo, domain..."
-              className="nf-input w-full sm:w-52"
-            />
+            <div className="nf-input-group w-full sm:w-52">
+              <Search size={13} className="shrink-0 text-[var(--dd-muted)]" />
+              <input
+                type="text"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Filter name, repo, domain..."
+                className="flex-1 min-w-0 bg-transparent text-xs text-[var(--dd-ink)] placeholder:text-[var(--dd-faint)] focus:outline-none"
+              />
+            </div>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
@@ -325,107 +339,219 @@ export function OverviewPage({
               <option value="stopped">Stopped</option>
               <option value="not_deployed">Not deployed</option>
             </select>
-            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort projects">
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              aria-label="Sort projects"
+            >
               <option value="name">Name (A-Z)</option>
               <option value="name_desc">Name (Z-A)</option>
               <option value="status">Health</option>
             </select>
+            <div className="hidden md:inline-flex rounded-lg border border-[var(--dd-border-strong)] bg-[var(--dd-well)] p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFleetLayout("table")}
+                title="Table view"
+                aria-label="Table view"
+                className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                  fleetLayout === "table"
+                    ? "bg-[var(--dd-surface)] text-[var(--dd-ink)]"
+                    : "text-[var(--dd-muted)] hover:text-[var(--dd-ink)]"
+                }`}
+              >
+                <List size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFleetLayout("grid")}
+                title="Grid view"
+                aria-label="Grid view"
+                className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                  fleetLayout === "grid"
+                    ? "bg-[var(--dd-surface)] text-[var(--dd-ink)]"
+                    : "text-[var(--dd-muted)] hover:text-[var(--dd-ink)]"
+                }`}
+              >
+                <LayoutGrid size={13} />
+              </button>
+            </div>
           </div>
         </div>
 
         {data.projects.length === 0 ? (
-          <div className="surface-well p-8 text-center space-y-3">
-            <div className="text-sm font-semibold text-[var(--dd-ink)]">No projects deployed yet</div>
-            <p className="text-xs text-[var(--dd-muted)] max-w-md mx-auto">
-              Connect your GitHub account, select any repository, and deploy straight to a live{" "}
-              <span className="font-mono text-[var(--dd-ink)]">*.{data.base_domain}</span> subdomain.
-            </p>
-            <div>
+          <div className="surface-well p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5 max-w-lg">
+              <div className="text-sm font-semibold text-[var(--dd-ink)]">
+                Launch your first service on *.{data.base_domain}
+              </div>
+              <p className="text-xs text-[var(--dd-muted)] leading-relaxed">
+                Drop a project folder, connect a GitHub repository for fast on-host BuildKit caching,
+                or pull any container image with zero-downtime Traefik routing.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <Link to="/new" className="nf-btn nf-btn-primary nf-btn-sm">
                 <Plus size={13} />
-                <span>Import GitHub Repository</span>
+                <span>Deploy repository or folder</span>
               </Link>
             </div>
           </div>
         ) : (
           <>
-            {/* Desktop Table */}
-            <div className="hidden md:block overflow-x-auto rounded-lg border border-[var(--dd-border)]">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[var(--dd-well)] border-b border-[var(--dd-border)] font-mono text-[11px] uppercase tracking-wider text-[var(--dd-muted)]">
-                    <th className="py-2.5 px-3.5 whitespace-nowrap w-[30%]">Project</th>
-                    <th className="py-2.5 px-3.5 whitespace-nowrap">Domain</th>
-                    <th className="py-2.5 px-3.5 whitespace-nowrap">Runtime</th>
-                    <th className="py-2.5 px-3.5 whitespace-nowrap">Latest Deploy</th>
-                    <th className="py-2.5 px-3.5 whitespace-nowrap text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--dd-border)]">
-                  {data.projects.map((p) => (
-                    <tr key={p.slug} className="hover:bg-[var(--dd-surface-hover)] transition-colors">
-                      <td className="py-3 px-3.5">
-                        <Link
-                          to={`/projects/${p.slug}`}
-                          className="text-sm font-semibold text-[var(--dd-ink)] hover:text-[var(--dd-accent)] block"
-                        >
-                          {p.name}
-                        </Link>
-                        <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[var(--dd-muted)]">
-                          <span>/{p.slug}</span>
-                          {p.github_repo_full && (
-                            <span className="inline-flex items-center gap-1 truncate max-w-[200px]">
-                              <GitBranch size={11} />
-                              {p.github_repo_full}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3.5">
-                        {p.primary_url && p.primary_host ? (
-                          <a
-                            href={p.primary_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--dd-accent)] hover:underline"
+            {fleetLayout === "table" ? (
+              <div className="hidden md:block overflow-x-auto rounded-lg border border-[var(--dd-border)]">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[var(--dd-well)] border-b border-[var(--dd-border)] text-[11px] font-semibold text-[var(--dd-muted)]">
+                      <th className="py-2.5 px-3.5 whitespace-nowrap w-[30%]">Project</th>
+                      <th className="py-2.5 px-3.5 whitespace-nowrap">Domain</th>
+                      <th className="py-2.5 px-3.5 whitespace-nowrap">Engine & Runtime</th>
+                      <th className="py-2.5 px-3.5 whitespace-nowrap">Latest Deploy</th>
+                      <th className="py-2.5 px-3.5 whitespace-nowrap text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--dd-border)]">
+                    {data.projects.map((p) => (
+                      <tr
+                        key={p.slug}
+                        className="hover:bg-[var(--dd-surface-hover)] transition-colors"
+                      >
+                        <td className="py-3 px-3.5">
+                          <Link
+                            to={`/projects/${p.slug}`}
+                            className="text-sm font-semibold text-[var(--dd-ink)] hover:text-[var(--dd-accent)] block"
                           >
-                            <span>{p.primary_host}</span>
-                            <ExternalLink size={11} />
-                          </a>
-                        ) : (
-                          <span className="font-mono text-xs text-[var(--dd-faint)]">No domain</span>
-                        )}
-                        {p.extra_routes_count > 0 && (
-                          <div className="font-mono text-[11px] text-[var(--dd-faint)]">
-                            +{p.extra_routes_count} more route(s)
+                            {p.name}
+                          </Link>
+                          <div className="mt-0.5 flex items-center gap-2.5 text-[11px] text-[var(--dd-muted)]">
+                            <span className="font-mono">/{p.slug}</span>
+                            {p.github_repo_full && (
+                              <span className="inline-flex items-center gap-1 font-mono truncate max-w-[190px]">
+                                <GitBranch size={11} className="shrink-0" />
+                                {p.github_repo_full}
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-3.5">
+                        </td>
+                        <td className="py-3 px-3.5">
+                          {p.primary_url && p.primary_host ? (
+                            <a
+                              href={p.primary_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 font-mono text-xs text-[var(--dd-ink)] hover:text-[var(--dd-accent)] hover:underline"
+                            >
+                              <span>{p.primary_host}</span>
+                              <ArrowUpRight size={12} className="shrink-0 text-[var(--dd-muted)]" />
+                            </a>
+                          ) : (
+                            <span className="text-xs text-[var(--dd-faint)]">No domain</span>
+                          )}
+                          {p.extra_routes_count > 0 && (
+                            <div className="text-[11px] text-[var(--dd-faint)] tabular-nums">
+                              +{p.extra_routes_count} more route(s)
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <LedgerTag variant={ledgerVariantFromClass(p.container_status_class)} dot>
+                              {p.container_status_label}
+                            </LedgerTag>
+                            <LedgerTag variant={buildModeTagVariant(p.build_mode)}>
+                              {p.build_mode_label}
+                            </LedgerTag>
+                          </div>
+                          <div className="mt-1 text-[11px] tabular-nums text-[var(--dd-faint)]">
+                            {p.running_count}/{p.container_count} containers
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <div className="flex items-center gap-2">
+                            <LedgerTag variant={ledgerVariantFromClass(p.last_deploy_status_class)}>
+                              {p.last_deploy_status_label}
+                            </LedgerTag>
+                            {p.last_commit_sha && (
+                              <span className="font-mono text-[11px] text-[var(--dd-muted)]">
+                                {p.last_commit_sha}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 text-[11px] text-[var(--dd-faint)] truncate max-w-[220px]">
+                            {p.last_commit_message || p.last_deploy_time}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {p.build_mode !== "upload" && (
+                              <Button
+                                size="sm"
+                                disabled={busyKey === `deploy:${p.slug}` || p.is_deploying}
+                                onClick={() => handleProjectDeploy(p.slug)}
+                              >
+                                <RotateCw
+                                  size={12}
+                                  className={p.is_deploying ? "animate-spin" : ""}
+                                />
+                                <span>{p.is_deploying ? "Deploying" : "Deploy"}</span>
+                              </Button>
+                            )}
+                            <Link
+                              to={`/projects/${p.slug}`}
+                              className="nf-btn nf-btn-secondary nf-btn-sm"
+                            >
+                              Manage
+                            </Link>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="hidden md:grid md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {data.projects.map((p) => (
+                  <div
+                    key={p.slug}
+                    className="nf-card p-4 flex flex-col justify-between gap-3 min-w-0"
+                  >
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <Link
+                            to={`/projects/${p.slug}`}
+                            className="text-sm font-semibold text-[var(--dd-ink)] hover:text-[var(--dd-accent)] truncate block"
+                          >
+                            {p.name}
+                          </Link>
+                          <div className="font-mono text-[11px] text-[var(--dd-muted)] truncate">
+                            {p.primary_host || `/${p.slug}`}
+                          </div>
+                        </div>
                         <LedgerTag variant={ledgerVariantFromClass(p.container_status_class)} dot>
                           {p.container_status_label}
                         </LedgerTag>
-                        <div className="mt-1 font-mono text-[11px] tabular-nums text-[var(--dd-faint)]">
-                          {p.running_count}/{p.container_count} containers
-                        </div>
-                      </td>
-                      <td className="py-3 px-3.5">
-                        <div className="flex items-center gap-2">
-                          <LedgerTag variant={ledgerVariantFromClass(p.last_deploy_status_class)}>
-                            {p.last_deploy_status_label}
-                          </LedgerTag>
-                          {p.last_commit_sha && (
-                            <span className="font-mono text-[11px] text-[var(--dd-muted)]">
-                              {p.last_commit_sha}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-1 text-[11px] text-[var(--dd-faint)] truncate max-w-[220px]">
-                          {p.last_commit_message || p.last_deploy_time}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <LedgerTag variant={buildModeTagVariant(p.build_mode)}>
+                          {p.build_mode_label}
+                        </LedgerTag>
+                        <LedgerTag variant={ledgerVariantFromClass(p.last_deploy_status_class)}>
+                          {p.last_deploy_status_label}
+                        </LedgerTag>
+                      </div>
+                      <p className="text-[11px] text-[var(--dd-faint)] truncate">
+                        {p.last_commit_message || p.last_deploy_time}
+                      </p>
+                    </div>
+                    <div className="pt-2.5 border-t border-[var(--dd-border)] flex items-center justify-between gap-2">
+                      <span className="text-[11px] tabular-nums text-[var(--dd-muted)]">
+                        {p.running_count}/{p.container_count} active
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {p.build_mode !== "upload" && (
                           <Button
                             size="sm"
                             disabled={busyKey === `deploy:${p.slug}` || p.is_deploying}
@@ -434,43 +560,67 @@ export function OverviewPage({
                             <RotateCw size={12} className={p.is_deploying ? "animate-spin" : ""} />
                             <span>{p.is_deploying ? "Deploying" : "Deploy"}</span>
                           </Button>
-                          <Link to={`/projects/${p.slug}`} className="nf-btn nf-btn-secondary nf-btn-sm">
-                            Manage
-                          </Link>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        )}
+                        <Link
+                          to={`/projects/${p.slug}`}
+                          className="nf-btn nf-btn-secondary nf-btn-sm"
+                        >
+                          Open
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Mobile 3-Tier Stacked Cards */}
             <div className="block md:hidden divide-y divide-[var(--dd-border)] rounded-lg border border-[var(--dd-border)] bg-[var(--dd-surface)]">
               {data.projects.map((p) => (
                 <div key={p.slug} className="p-3.5 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
-                    <Link to={`/projects/${p.slug}`} className="text-sm font-semibold text-[var(--dd-ink)] leading-snug">
+                    <Link
+                      to={`/projects/${p.slug}`}
+                      className="text-sm font-semibold text-[var(--dd-ink)] leading-snug"
+                    >
                       {p.name}
                     </Link>
-                    <LedgerTag variant={ledgerVariantFromClass(p.container_status_class)} dot className="shrink-0">
+                    <LedgerTag
+                      variant={ledgerVariantFromClass(p.container_status_class)}
+                      dot
+                      className="shrink-0"
+                    >
                       {p.container_status_label}
                     </LedgerTag>
                   </div>
-                  <div className="flex items-center justify-between gap-2 font-mono text-xs text-[var(--dd-muted)]">
-                    <span className="truncate">{p.primary_host || p.slug}</span>
-                    <span className="tabular-nums shrink-0">{p.running_count}/{p.container_count}</span>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--dd-muted)]">
+                    <span className="font-mono truncate">{p.primary_host || p.slug}</span>
+                    <span className="tabular-nums shrink-0">
+                      {p.running_count}/{p.container_count}
+                    </span>
                   </div>
                   <div className="pt-2 border-t border-[var(--dd-border)] grid grid-cols-2 gap-2">
-                    <Button
-                      size="sm"
-                      disabled={busyKey === `deploy:${p.slug}` || p.is_deploying}
-                      onClick={() => handleProjectDeploy(p.slug)}
+                    {p.build_mode !== "upload" ? (
+                      <Button
+                        size="sm"
+                        disabled={busyKey === `deploy:${p.slug}` || p.is_deploying}
+                        onClick={() => handleProjectDeploy(p.slug)}
+                      >
+                        <RotateCw size={12} />
+                        <span>{p.is_deploying ? "Deploying" : "Deploy"}</span>
+                      </Button>
+                    ) : (
+                      <Link
+                        to={`/projects/${p.slug}`}
+                        className="nf-btn nf-btn-secondary nf-btn-sm"
+                      >
+                        Drop Build
+                      </Link>
+                    )}
+                    <Link
+                      to={`/projects/${p.slug}`}
+                      className="nf-btn nf-btn-secondary nf-btn-sm"
                     >
-                      <RotateCw size={12} />
-                      <span>{p.is_deploying ? "Deploying" : "Deploy"}</span>
-                    </Button>
-                    <Link to={`/projects/${p.slug}`} className="nf-btn nf-btn-secondary nf-btn-sm">
                       Open Console
                     </Link>
                   </div>
@@ -481,16 +631,112 @@ export function OverviewPage({
         )}
       </Frame>
 
-      {/* Host Containers Matrix (21st.dev Server Card inspired specs + utilization bars) */}
+      {/* Band 3: Asymmetric 7fr / 5fr Operations Dock (Interactive Telemetry + Delivery Ledger) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <div className="lg:col-span-7 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--dd-ink)]">Node compute trend</h2>
+            <SlidingTabs
+              tabs={[
+                { id: "cpu", label: "CPU Load" },
+                { id: "ram", label: "Memory" },
+              ]}
+              active={chartMetric}
+              onChange={(m) => setChartMetric(m)}
+            />
+          </div>
+          {chartMetric === "cpu" ? (
+            <ProgressMetricCard
+              title="Host CPU Load"
+              headline={`${data.telemetry.cpu_percent.toFixed(1)}%`}
+              subtitle={data.telemetry.machine_model}
+              unit="%"
+              accent="vermilion"
+              data={cpuSeries}
+              fallbackValue={data.telemetry.cpu_percent}
+              deltaLabel="vs 1h window"
+            />
+          ) : (
+            <ProgressMetricCard
+              title="Host Memory"
+              headline={`${data.telemetry.ram_used_gb.toFixed(1)} GB`}
+              subtitle={`${data.telemetry.ram_percent}% of ${data.telemetry.ram_total_gb.toFixed(1)} GB`}
+              unit="%"
+              accent="teal"
+              data={ramSeries}
+              fallbackValue={data.telemetry.ram_percent}
+              deltaLabel="vs 1h window"
+            />
+          )}
+        </div>
+
+        <Frame className="lg:col-span-5 flex flex-col justify-between overflow-hidden">
+          <div>
+            <div className="px-4 py-3 border-b border-[var(--dd-border)] bg-[var(--dd-well)]/60 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[var(--dd-ink)]">Recent delivery ledger</h2>
+              <Link
+                to="/activity"
+                className="text-xs font-medium text-[var(--dd-accent)] hover:underline"
+              >
+                Full log
+              </Link>
+            </div>
+            {data.recent_events.length === 0 ? (
+              <div className="p-6 text-xs text-[var(--dd-muted)]">
+                No recent deployment events recorded yet. Trigger a build or drop a folder to see live history.
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--dd-border)]">
+                {data.recent_events.slice(0, 6).map((ev) => (
+                  <div key={ev.id} className="px-4 py-2.5 space-y-1 hover:bg-[var(--dd-surface-hover)] transition-colors">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <LedgerTag variant={ledgerVariantFromClass(ev.status_class)}>
+                          {ev.action_label}
+                        </LedgerTag>
+                        {ev.project_slug && (
+                          <Link
+                            to={`/projects/${ev.project_slug}`}
+                            className="font-mono text-xs font-medium text-[var(--dd-ink)] hover:text-[var(--dd-accent)] truncate"
+                          >
+                            {ev.project_slug}
+                          </Link>
+                        )}
+                      </div>
+                      <span className="text-[11px] tabular-nums text-[var(--dd-faint)] shrink-0">
+                        {ev.created_at}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--dd-muted)] truncate">{ev.summary}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="px-4 py-2.5 border-t border-[var(--dd-border)] bg-[var(--dd-well)]/50 flex items-center justify-between gap-2 text-xs text-[var(--dd-muted)]">
+            <span>
+              {auth?.github_connected
+                ? `GitHub connected as @${auth.github_username}`
+                : "GitHub not linked"}
+            </span>
+            <Link to="/telemetry" className="font-medium text-[var(--dd-ink)] hover:text-[var(--dd-accent)]">
+              Detailed metrics
+            </Link>
+          </div>
+        </Frame>
+      </div>
+
+      {/* Band 4: Host Containers Matrix */}
       <Frame className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-base font-semibold text-[var(--dd-ink)]">All Host Containers</h2>
+            <h2 className="text-base font-semibold text-[var(--dd-ink)]">All host containers</h2>
             <p className="text-xs text-[var(--dd-muted)]">
               Every Docker container running on this machine, including Traefik and managed databases.
             </p>
           </div>
-          <span className="font-mono text-xs tabular-nums text-[var(--dd-muted)]">
+          <span className="text-xs tabular-nums text-[var(--dd-muted)]">
             {data.host_running_containers} active / {data.host_total_containers} total
           </span>
         </div>
@@ -498,7 +744,7 @@ export function OverviewPage({
         {data.host_containers.length === 0 ? (
           <div className="surface-well p-5 text-xs text-[var(--dd-muted)]">
             {data.telemetry.docker_connected
-              ? "No Docker containers found on this host."
+              ? "No containers running on the Docker socket yet."
               : "Docker daemon is offline or unreachable."}
           </div>
         ) : (
@@ -516,8 +762,7 @@ export function OverviewPage({
                   </div>
                   <div className="font-mono text-[11px] text-[var(--dd-muted)] truncate">{c.image}</div>
 
-                  {/* Dual Threshold Micro-Meters */}
-                  <div className="space-y-1.5 pt-1 font-mono text-[11px] tabular-nums text-[var(--dd-faint)]">
+                  <div className="space-y-1.5 pt-1 text-[11px] tabular-nums text-[var(--dd-faint)]">
                     <div className="space-y-0.5">
                       <div className="flex justify-between">
                         <span>CPU</span>

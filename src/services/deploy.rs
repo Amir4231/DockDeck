@@ -5,22 +5,69 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
+use futures_util::future::try_join_all;
 use sqlx::SqlitePool;
 use tokio::fs;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
+use tokio_util::sync::CancellationToken;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::models::{EnvVarRow, Project, ProjectRoute};
 use crate::services::activity::record_activity;
+use crate::services::archive::{extract_archive_bytes, inspect_local_dir};
 use crate::services::compose_gen::{ResourceLimits, generate_simple_compose};
 use crate::services::crypto::CryptoService;
 use crate::services::docker::DockerService;
 use crate::services::error_translator::translate_deploy_error;
 use crate::services::framework_detect::{
-    DetectedFramework, generate_dockdeck_workflow, generate_dockerfile,
+    DetectedFramework, default_dockerignore_for, generate_dockdeck_workflow,
+    generate_dockerfile_for_pm,
 };
 use crate::services::github::{GitHubClient, load_github_token};
-use crate::services::validation::{validate_image_tag, validate_slug};
+use crate::services::validation::validate_slug;
+
+const MAX_BUFFERED_LOG_LINES: usize = 4000;
+
+pub struct DeployStreamBuffer {
+    tx: broadcast::Sender<String>,
+    history: StdMutex<Vec<String>>,
+    current_stage: StdMutex<String>,
+}
+
+impl DeployStreamBuffer {
+    fn new(initial_stage: &str) -> Arc<Self> {
+        let (tx, _) = broadcast::channel::<String>(1024);
+        Arc::new(Self {
+            tx,
+            history: StdMutex::new(Vec::new()),
+            current_stage: StdMutex::new(initial_stage.to_string()),
+        })
+    }
+
+    fn push_line(&self, line: &str) {
+        {
+            let mut h = self.history.lock().expect("stream history poisoned");
+            if h.len() >= MAX_BUFFERED_LOG_LINES {
+                let overflow = h.len() - MAX_BUFFERED_LOG_LINES + 1;
+                h.drain(0..overflow);
+            }
+            h.push(line.to_string());
+        }
+        let _ = self.tx.send(line.to_string());
+    }
+
+    fn set_stage(&self, stage: &str, payload_json: &str) {
+        {
+            let mut st = self.current_stage.lock().expect("stream stage poisoned");
+            *st = stage.to_string();
+        }
+        let _ = self.tx.send(format!("__STAGE__:{}", payload_json));
+    }
+
+    fn finish(&self, status: &str) {
+        let _ = self.tx.send(format!("__DONE__:{}", status));
+    }
+}
 
 #[derive(Clone)]
 pub struct DeployEngine {
@@ -31,7 +78,8 @@ pub struct DeployEngine {
     apps_dir: PathBuf,
     default_base_domain: String,
     locks: Arc<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
-    streams: Arc<StdMutex<HashMap<i64, broadcast::Sender<String>>>>,
+    active_cancels: Arc<StdMutex<HashMap<String, (i64, CancellationToken)>>>,
+    streams: Arc<StdMutex<HashMap<i64, Arc<DeployStreamBuffer>>>>,
 }
 
 impl DeployEngine {
@@ -51,6 +99,7 @@ impl DeployEngine {
             apps_dir,
             default_base_domain,
             locks: Arc::new(StdMutex::new(HashMap::new())),
+            active_cancels: Arc::new(StdMutex::new(HashMap::new())),
             streams: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
@@ -63,14 +112,95 @@ impl DeployEngine {
             .clone()
     }
 
+    /// Registers a new deployment slot for `slug`, cancelling any superseded in-flight deployment
+    /// so the latest push/click wins (Vercel/Railway behavior, never returning 409 Conflict).
+    fn register_deploy_slot(
+        &self,
+        slug: &str,
+        deployment_id: i64,
+        initial_stage: &str,
+    ) -> (Arc<AsyncMutex<()>>, CancellationToken, Arc<DeployStreamBuffer>) {
+        let token = CancellationToken::new();
+        {
+            let mut cancels = self.active_cancels.lock().expect("active cancels poisoned");
+            if let Some((prev_id, prev_tok)) = cancels.insert(slug.to_string(), (deployment_id, token.clone())) {
+                if !prev_tok.is_cancelled() {
+                    prev_tok.cancel();
+                    if let Some(prev_buf) = self
+                        .streams
+                        .lock()
+                        .expect("deploy streams poisoned")
+                        .get(&prev_id)
+                        .cloned()
+                    {
+                        prev_buf.push_line(&format!(
+                            "==> Superseded by newer deployment #{}; cancelling this run...",
+                            deployment_id
+                        ));
+                    }
+                }
+            }
+        }
+
+        let buf = DeployStreamBuffer::new(initial_stage);
+        {
+            let mut guard = self.streams.lock().expect("deploy streams poisoned");
+            guard.insert(deployment_id, buf.clone());
+        }
+
+        (self.project_lock(slug), token, buf)
+    }
+
+    fn clear_deploy_slot(&self, slug: &str, deployment_id: i64) {
+        {
+            let mut cancels = self.active_cancels.lock().expect("active cancels poisoned");
+            if let Some((active_id, _)) = cancels.get(slug) {
+                if *active_id == deployment_id {
+                    cancels.remove(slug);
+                }
+            }
+        }
+        let mut guard = self.streams.lock().expect("deploy streams poisoned");
+        guard.remove(&deployment_id);
+    }
+
+    /// Cancels the currently active deployment for `slug`, if one is running or queued.
+    pub fn cancel_active_deploy(&self, slug: &str) -> bool {
+        let guard = self.active_cancels.lock().expect("active cancels poisoned");
+        if let Some((dep_id, token)) = guard.get(slug) {
+            if !token.is_cancelled() {
+                token.cancel();
+                if let Some(buf) = self
+                    .streams
+                    .lock()
+                    .expect("deploy streams poisoned")
+                    .get(dep_id)
+                    .cloned()
+                {
+                    buf.push_line("==> Cancellation requested by operator...");
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn is_deploying(&self, slug: &str) -> bool {
         let lock = self.project_lock(slug);
         lock.try_lock().is_err()
     }
 
-    pub fn subscribe_logs(&self, deployment_id: i64) -> Option<broadcast::Receiver<String>> {
+    /// Returns `(current_stage, buffered_lines, live_rx)` for zero-loss SSE subscription.
+    pub fn subscribe_stream(
+        &self,
+        deployment_id: i64,
+    ) -> Option<(String, Vec<String>, broadcast::Receiver<String>)> {
         let guard = self.streams.lock().expect("deploy streams poisoned");
-        guard.get(&deployment_id).map(|tx| tx.subscribe())
+        let buf = guard.get(&deployment_id)?;
+        let stage = buf.current_stage.lock().expect("stage poisoned").clone();
+        let history = buf.history.lock().expect("history poisoned").clone();
+        let rx = buf.tx.subscribe();
+        Some((stage, history, rx))
     }
 
     pub fn project_dir(&self, slug: &str) -> AppResult<PathBuf> {
@@ -78,8 +208,9 @@ impl DeployEngine {
         Ok(self.apps_dir.join(slug))
     }
 
-    /// Triggers a direct image pull + compose up deployment (used for presets, rollbacks,
-    /// custom images, or webhooks).
+    /// Triggers a direct image pull + zero-downtime cutover (used for presets, rollbacks,
+    /// custom Docker images, or registry webhooks). Skips pull automatically if the exact
+    /// image tag is already cached locally on the Docker daemon.
     pub async fn trigger_deploy(
         &self,
         project: Project,
@@ -91,23 +222,21 @@ impl DeployEngine {
             "latest".to_string()
         } else {
             let t = image_tag.trim().to_string();
-            validate_image_tag(&t)?;
+            crate::services::validation::validate_image_tag(&t)?;
             t
         };
 
-        let lock = self.project_lock(&project.slug);
-        let Ok(permit) = lock.try_lock_owned() else {
-            return Err(AppError::Conflict(format!(
-                "A deployment for '{}' is already in progress.",
-                project.name
-            )));
+        let started_at = Utc::now().to_rfc3339();
+        let build_mode = if project.image_ref.starts_with("dockdeck/") {
+            "local_buildkit"
+        } else {
+            "prebuilt_image"
         };
 
-        let started_at = Utc::now().to_rfc3339();
         let deployment_id = sqlx::query_scalar::<_, i64>(
             r#"
-            INSERT INTO deployments (project_id, image_tag, trigger_source, status, logs, started_at, stage)
-            VALUES (?1, ?2, ?3, 'running', '', ?4, 'pulling')
+            INSERT INTO deployments (project_id, image_tag, trigger_source, status, logs, started_at, stage, build_mode)
+            VALUES (?1, ?2, ?3, 'running', '', ?4, 'pulling', ?5)
             RETURNING id
             "#,
         )
@@ -115,14 +244,11 @@ impl DeployEngine {
         .bind(&tag)
         .bind(trigger_source)
         .bind(&started_at)
+        .bind(build_mode)
         .fetch_one(&self.pool)
         .await?;
 
-        let (tx, _) = broadcast::channel::<String>(512);
-        {
-            let mut guard = self.streams.lock().expect("deploy streams poisoned");
-            guard.insert(deployment_id, tx.clone());
-        }
+        let (lock, cancel, buf) = self.register_deploy_slot(&project.slug, deployment_id, "pulling");
 
         record_activity(
             &self.pool,
@@ -137,21 +263,258 @@ impl DeployEngine {
         let engine = self.clone();
         let source_owned = trigger_source.to_string();
         tokio::spawn(async move {
-            let _guard = permit;
+            let started_instant = Instant::now();
+            let _permit = lock.lock_owned().await;
             let mut logs = String::new();
-            let result = engine
-                .execute_deploy(deployment_id, &project, &tag, &mut logs, &tx)
-                .await;
+            let result = if cancel.is_cancelled() {
+                Err(anyhow::anyhow!("Deployment cancelled"))
+            } else {
+                engine
+                    .execute_cutover(
+                        deployment_id,
+                        &project,
+                        &tag,
+                        None,
+                        false,
+                        &mut logs,
+                        &buf,
+                        &cancel,
+                    )
+                    .await
+            };
 
             engine
-                .finalize_deployment(deployment_id, &project, &tag, &source_owned, result, logs, &tx)
+                .finalize_deployment(
+                    deployment_id,
+                    &project,
+                    &tag,
+                    &source_owned,
+                    started_instant,
+                    &cancel,
+                    result,
+                    logs,
+                    &buf,
+                )
                 .await;
         });
 
         Ok(deployment_id)
     }
 
-    /// Triggers a full Vercel-style GitHub Actions build + GHCR pull + Traefik deploy pipeline.
+    /// Triggers a Vercel/Railway-speed on-host BuildKit deployment from GitHub tarball +
+    /// zero-downtime blue/green container swap (zero repo commits, ~5-25s cached builds).
+    pub async fn trigger_local_github_deploy(
+        &self,
+        project: Project,
+        trigger_source: &str,
+        commit_override: Option<(String, String, String)>,
+    ) -> AppResult<i64> {
+        validate_slug(&project.slug)?;
+        if project.github_owner.trim().is_empty() || project.github_repo.trim().is_empty() {
+            return Err(crate::error::AppError::Validation(
+                "Project is not linked to a GitHub repository".into(),
+            ));
+        }
+
+        let started_at = Utc::now().to_rfc3339();
+        let (init_sha, init_msg, init_author) = commit_override.clone().unwrap_or_default();
+        let deployment_id = sqlx::query_scalar::<_, i64>(
+            r#"
+            INSERT INTO deployments (
+                project_id, image_tag, trigger_source, status, logs, started_at, stage,
+                build_mode, commit_sha, commit_message, commit_author
+            )
+            VALUES (?1, 'latest', ?2, 'running', '', ?3, 'cloning', 'local_buildkit', ?4, ?5, ?6)
+            RETURNING id
+            "#,
+        )
+        .bind(project.id)
+        .bind(trigger_source)
+        .bind(&started_at)
+        .bind(&init_sha)
+        .bind(&init_msg)
+        .bind(&init_author)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let (lock, cancel, buf) = self.register_deploy_slot(&project.slug, deployment_id, "cloning");
+
+        record_activity(
+            &self.pool,
+            &project.slug,
+            "deploy_start",
+            trigger_source,
+            &format!(
+                "Started fast BuildKit deploy #{} ({}/{})",
+                deployment_id, project.github_owner, project.github_repo
+            ),
+            "ok",
+        )
+        .await;
+
+        let engine = self.clone();
+        let source_owned = trigger_source.to_string();
+        tokio::spawn(async move {
+            let started_instant = Instant::now();
+            let _permit = lock.lock_owned().await;
+            let mut logs = String::new();
+
+            let res = if cancel.is_cancelled() {
+                Err(anyhow::anyhow!("Deployment cancelled"))
+            } else {
+                engine
+                    .execute_local_github_pipeline(
+                        deployment_id,
+                        &project,
+                        commit_override,
+                        &mut logs,
+                        &buf,
+                        &cancel,
+                    )
+                    .await
+            };
+
+            match res {
+                Ok(tag) => {
+                    engine
+                        .finalize_deployment(
+                            deployment_id,
+                            &project,
+                            &tag,
+                            &source_owned,
+                            started_instant,
+                            &cancel,
+                            Ok(()),
+                            logs,
+                            &buf,
+                        )
+                        .await;
+                }
+                Err(e) => {
+                    engine
+                        .finalize_deployment(
+                            deployment_id,
+                            &project,
+                            "latest",
+                            &source_owned,
+                            started_instant,
+                            &cancel,
+                            Err(e),
+                            logs,
+                            &buf,
+                        )
+                        .await;
+                }
+            }
+        });
+
+        Ok(deployment_id)
+    }
+
+    /// Triggers an instant Drag & Drop deployment from an uploaded folder `.tar.gz`/`.zip` archive.
+    pub async fn trigger_upload_deploy(
+        &self,
+        project: Project,
+        archive_bytes: Vec<u8>,
+        label: String,
+        trigger_source: &str,
+    ) -> AppResult<i64> {
+        validate_slug(&project.slug)?;
+
+        let started_at = Utc::now().to_rfc3339();
+        let drop_tag = format!("drop-{}", Utc::now().timestamp());
+        let deployment_id = sqlx::query_scalar::<_, i64>(
+            r#"
+            INSERT INTO deployments (
+                project_id, image_tag, trigger_source, status, logs, started_at, stage,
+                build_mode, commit_message
+            )
+            VALUES (?1, ?2, ?3, 'running', '', ?4, 'cloning', 'upload', ?5)
+            RETURNING id
+            "#,
+        )
+        .bind(project.id)
+        .bind(&drop_tag)
+        .bind(trigger_source)
+        .bind(&started_at)
+        .bind(&label)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let (lock, cancel, buf) = self.register_deploy_slot(&project.slug, deployment_id, "cloning");
+
+        record_activity(
+            &self.pool,
+            &project.slug,
+            "deploy_start",
+            trigger_source,
+            &format!("Started Drag & Drop deploy #{} ({})", deployment_id, label),
+            "ok",
+        )
+        .await;
+
+        let engine = self.clone();
+        let source_owned = trigger_source.to_string();
+        tokio::spawn(async move {
+            let started_instant = Instant::now();
+            let _permit = lock.lock_owned().await;
+            let mut logs = String::new();
+
+            let res = if cancel.is_cancelled() {
+                Err(anyhow::anyhow!("Deployment cancelled"))
+            } else {
+                engine
+                    .execute_upload_pipeline(
+                        deployment_id,
+                        &project,
+                        archive_bytes,
+                        &drop_tag,
+                        &mut logs,
+                        &buf,
+                        &cancel,
+                    )
+                    .await
+            };
+
+            match res {
+                Ok(tag) => {
+                    engine
+                        .finalize_deployment(
+                            deployment_id,
+                            &project,
+                            &tag,
+                            &source_owned,
+                            started_instant,
+                            &cancel,
+                            Ok(()),
+                            logs,
+                            &buf,
+                        )
+                        .await;
+                }
+                Err(e) => {
+                    engine
+                        .finalize_deployment(
+                            deployment_id,
+                            &project,
+                            &drop_tag,
+                            &source_owned,
+                            started_instant,
+                            &cancel,
+                            Err(e),
+                            logs,
+                            &buf,
+                        )
+                        .await;
+                }
+            }
+        });
+
+        Ok(deployment_id)
+    }
+
+    /// Triggers the GitHub Actions remote build + GHCR pull + zero-downtime deploy pipeline
+    /// (retained as a first-class option for low-RAM VPS hosts).
     pub async fn trigger_github_deploy(
         &self,
         project: Project,
@@ -162,25 +525,20 @@ impl DeployEngine {
     ) -> AppResult<i64> {
         validate_slug(&project.slug)?;
         if project.github_owner.trim().is_empty() || project.github_repo.trim().is_empty() {
-            return Err(AppError::Validation(
+            return Err(crate::error::AppError::Validation(
                 "Project is not linked to a GitHub repository".into(),
             ));
         }
-
-        let lock = self.project_lock(&project.slug);
-        let Ok(permit) = lock.try_lock_owned() else {
-            return Err(AppError::Conflict(format!(
-                "A deployment for '{}' is already in progress.",
-                project.name
-            )));
-        };
 
         let initial_stage = if wire_files { "wiring" } else { "building" };
         let started_at = Utc::now().to_rfc3339();
         let deployment_id = sqlx::query_scalar::<_, i64>(
             r#"
-            INSERT INTO deployments (project_id, image_tag, trigger_source, status, logs, started_at, stage, github_run_id)
-            VALUES (?1, 'latest', ?2, 'running', '', ?3, ?4, ?5)
+            INSERT INTO deployments (
+                project_id, image_tag, trigger_source, status, logs, started_at, stage,
+                github_run_id, build_mode
+            )
+            VALUES (?1, 'latest', ?2, 'running', '', ?3, ?4, ?5, 'github_actions')
             RETURNING id
             "#,
         )
@@ -192,11 +550,8 @@ impl DeployEngine {
         .fetch_one(&self.pool)
         .await?;
 
-        let (tx, _) = broadcast::channel::<String>(512);
-        {
-            let mut guard = self.streams.lock().expect("deploy streams poisoned");
-            guard.insert(deployment_id, tx.clone());
-        }
+        let (lock, cancel, buf) =
+            self.register_deploy_slot(&project.slug, deployment_id, initial_stage);
 
         record_activity(
             &self.pool,
@@ -214,19 +569,25 @@ impl DeployEngine {
         let engine = self.clone();
         let source_owned = trigger_source.to_string();
         tokio::spawn(async move {
-            let _guard = permit;
+            let started_instant = Instant::now();
+            let _permit = lock.lock_owned().await;
             let mut logs = String::new();
-            let res = engine
-                .execute_github_pipeline(
-                    deployment_id,
-                    &project,
-                    wire_files,
-                    auto_dockerfile,
-                    attach_run_id,
-                    &mut logs,
-                    &tx,
-                )
-                .await;
+            let res = if cancel.is_cancelled() {
+                Err(anyhow::anyhow!("Deployment cancelled"))
+            } else {
+                engine
+                    .execute_github_pipeline(
+                        deployment_id,
+                        &project,
+                        wire_files,
+                        auto_dockerfile,
+                        attach_run_id,
+                        &mut logs,
+                        &buf,
+                        &cancel,
+                    )
+                    .await
+            };
 
             match res {
                 Ok(tag) => {
@@ -236,9 +597,11 @@ impl DeployEngine {
                             &project,
                             &tag,
                             &source_owned,
+                            started_instant,
+                            &cancel,
                             Ok(()),
                             logs,
-                            &tx,
+                            &buf,
                         )
                         .await;
                 }
@@ -249,9 +612,11 @@ impl DeployEngine {
                             &project,
                             "latest",
                             &source_owned,
+                            started_instant,
+                            &cancel,
                             Err(e),
                             logs,
-                            &tx,
+                            &buf,
                         )
                         .await;
                 }
@@ -259,6 +624,323 @@ impl DeployEngine {
         });
 
         Ok(deployment_id)
+    }
+
+    async fn execute_local_github_pipeline(
+        &self,
+        deployment_id: i64,
+        project: &Project,
+        commit_override: Option<(String, String, String)>,
+        logs: &mut String,
+        buf: &Arc<DeployStreamBuffer>,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        let token = load_github_token(&self.pool, &self.crypto)
+            .await
+            .context("GitHub is not connected. Connect your GitHub account in Settings or New Project.")?;
+
+        let owner = project.github_owner.trim();
+        let repo = project.github_repo.trim();
+        let branch = if project.github_branch.trim().is_empty() {
+            "main"
+        } else {
+            project.github_branch.trim()
+        };
+
+        self.update_stage(deployment_id, "cloning", buf, None).await;
+        push_log(
+            logs,
+            buf,
+            &format!("==> Fetching source archive for {}/{} ({})...", owner, repo, branch),
+        );
+
+        let (sha, message, author) = if let Some((s, m, a)) = commit_override {
+            (s, m, a)
+        } else {
+            let head = self
+                .github
+                .get_branch_head_commit(&token, owner, repo, branch, None)
+                .await?
+                .context("GitHub did not return branch commit metadata")?;
+            (head.sha, head.message, head.author)
+        };
+
+        if cancel.is_cancelled() {
+            bail!("Deployment cancelled");
+        }
+
+        let short_sha: String = sha.chars().take(7).collect();
+        let _ = sqlx::query(
+            "UPDATE deployments SET commit_sha = ?1, commit_message = ?2, commit_author = ?3 WHERE id = ?4",
+        )
+        .bind(&sha)
+        .bind(&message)
+        .bind(&author)
+        .bind(deployment_id)
+        .execute(&self.pool)
+        .await;
+
+        let _ = sqlx::query("UPDATE projects SET last_image_digest = ?1 WHERE id = ?2")
+            .bind(&sha)
+            .bind(project.id)
+            .execute(&self.pool)
+            .await;
+
+        push_log(
+            logs,
+            buf,
+            &format!("--> Commit {} — {}", short_sha, if message.is_empty() { "HEAD" } else { &message }),
+        );
+
+        let t_dl = Instant::now();
+        let tarball = self.github.download_tarball(&token, owner, repo, &sha).await?;
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "--> Downloaded source archive ({:.1} KB) in {:.2}s",
+                tarball.len() as f64 / 1024.0,
+                t_dl.elapsed().as_secs_f64()
+            ),
+        );
+
+        if cancel.is_cancelled() {
+            bail!("Deployment cancelled");
+        }
+
+        let src_dir = self.apps_dir.join(&project.slug).join(".src");
+        let src_dir_clone = src_dir.clone();
+        let info = tokio::task::spawn_blocking(move || extract_archive_bytes(&tarball, &src_dir_clone))
+            .await
+            .context("Archive extraction task panicked")??;
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "--> Extracted {} files ({:.1} KB)",
+                info.file_count,
+                info.total_bytes as f64 / 1024.0
+            ),
+        );
+
+        let clean_root = project.root_dir.trim().trim_matches('/');
+        let context_dir = if clean_root.is_empty() {
+            src_dir
+        } else {
+            src_dir.join(clean_root)
+        };
+        if !context_dir.exists() {
+            bail!(
+                "Configured root directory '{}' was not found inside repository",
+                clean_root
+            );
+        }
+
+        let image_tag = if short_sha.len() >= 7 {
+            format!("sha-{}", short_sha)
+        } else {
+            format!("build-{}", Utc::now().timestamp())
+        };
+
+        self.run_local_buildkit_and_cutover(
+            deployment_id,
+            project,
+            &context_dir,
+            &image_tag,
+            logs,
+            buf,
+            cancel,
+        )
+        .await?;
+
+        Ok(image_tag)
+    }
+
+    async fn execute_upload_pipeline(
+        &self,
+        deployment_id: i64,
+        project: &Project,
+        archive_bytes: Vec<u8>,
+        image_tag: &str,
+        logs: &mut String,
+        buf: &Arc<DeployStreamBuffer>,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        self.update_stage(deployment_id, "cloning", buf, None).await;
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "==> Extracting Drag & Drop bundle ({:.1} KB)...",
+                archive_bytes.len() as f64 / 1024.0
+            ),
+        );
+
+        let src_dir = self.apps_dir.join(&project.slug).join(".src");
+        let src_dir_clone = src_dir.clone();
+        let info =
+            tokio::task::spawn_blocking(move || extract_archive_bytes(&archive_bytes, &src_dir_clone))
+                .await
+                .context("Archive extraction task panicked")??;
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "--> Unpacked {} files ({:.1} KB)",
+                info.file_count,
+                info.total_bytes as f64 / 1024.0
+            ),
+        );
+
+        if cancel.is_cancelled() {
+            bail!("Deployment cancelled");
+        }
+
+        let clean_root = project.root_dir.trim().trim_matches('/');
+        let context_dir = if clean_root.is_empty() {
+            src_dir
+        } else {
+            src_dir.join(clean_root)
+        };
+
+        self.run_local_buildkit_and_cutover(
+            deployment_id,
+            project,
+            &context_dir,
+            image_tag,
+            logs,
+            buf,
+            cancel,
+        )
+        .await?;
+
+        Ok(image_tag.to_string())
+    }
+
+    async fn run_local_buildkit_and_cutover(
+        &self,
+        deployment_id: i64,
+        project: &Project,
+        context_dir: &Path,
+        image_tag: &str,
+        logs: &mut String,
+        buf: &Arc<DeployStreamBuffer>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        self.update_stage(deployment_id, "building", buf, None).await;
+
+        let ctx_for_inspect = context_dir.to_path_buf();
+        let inspection = tokio::task::spawn_blocking(move || inspect_local_dir(&ctx_for_inspect))
+            .await
+            .context("Directory inspection task panicked")??;
+
+        let fw = if project.framework.trim().is_empty() || project.framework == "docker" {
+            inspection.framework
+        } else {
+            DetectedFramework::from_key(&project.framework)
+        };
+
+        let existing_dockerfile = context_dir.join("Dockerfile");
+        let dockerfile_path = if existing_dockerfile.exists() {
+            push_log(logs, buf, "--> Using repository Dockerfile");
+            existing_dockerfile
+        } else {
+            let route_port = sqlx::query_scalar::<_, i64>(
+                "SELECT internal_port FROM project_routes WHERE project_id = ?1 ORDER BY id ASC LIMIT 1",
+            )
+            .bind(project.id)
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or_else(|| inspection.detected_port as i64)
+            .clamp(1, 65535) as u16;
+
+            let df_content = generate_dockerfile_for_pm(fw, route_port, &inspection.package_manager)
+                .context("No Dockerfile found and framework could not be auto-detected")?;
+
+            let ephemeral_df = context_dir.join(".dockdeck.Dockerfile");
+            atomic_write_file(&ephemeral_df, df_content.as_bytes(), false).await?;
+            push_log(
+                logs,
+                buf,
+                &format!(
+                    "--> Zero-config {} ({}) BuildKit recipe ready (port {})",
+                    fw.label(),
+                    inspection.package_manager,
+                    route_port
+                ),
+            );
+            ephemeral_df
+        };
+
+        let dockerignore_path = context_dir.join(".dockerignore");
+        if !dockerignore_path.exists() {
+            let ignore_content = default_dockerignore_for(fw);
+            let _ = atomic_write_file(&dockerignore_path, ignore_content.as_bytes(), false).await;
+        }
+
+        let env_rows = sqlx::query_as::<_, EnvVarRow>(
+            "SELECT id, project_id, key, value_encrypted, is_build_arg FROM env_vars WHERE project_id = ?1 ORDER BY key ASC",
+        )
+        .bind(project.id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut build_args = Vec::new();
+        for row in &env_rows {
+            if row.is_build_arg == 1 {
+                let val = self.crypto.decrypt(&row.value_encrypted)?;
+                build_args.push((row.key.clone(), val));
+            }
+        }
+
+        let local_image_name = format!("dockdeck/{}", project.slug);
+        let tagged_sha = format!("{}:{}", local_image_name, image_tag);
+        let tagged_latest = format!("{}:latest", local_image_name);
+
+        push_log(
+            logs,
+            buf,
+            &format!("==> Building {} with local BuildKit cache...", tagged_sha),
+        );
+        let t_build = Instant::now();
+        let (build_ok, _) = self
+            .docker
+            .run_docker_build_streaming(
+                context_dir,
+                &dockerfile_path,
+                &[tagged_sha.clone(), tagged_latest],
+                &build_args,
+                cancel,
+                |line| {
+                    push_log(logs, buf, &line);
+                },
+            )
+            .await?;
+
+        if !build_ok {
+            bail!("Local BuildKit build exited with non-zero status");
+        }
+
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "==> Image built in {:.2}s (zero registry push/pull round-trip)",
+                t_build.elapsed().as_secs_f64()
+            ),
+        );
+
+        self.execute_cutover(
+            deployment_id,
+            project,
+            image_tag,
+            Some(&local_image_name),
+            true,
+            logs,
+            buf,
+            cancel,
+        )
+        .await
     }
 
     async fn execute_github_pipeline(
@@ -269,7 +951,8 @@ impl DeployEngine {
         auto_dockerfile: bool,
         attach_run_id: Option<i64>,
         logs: &mut String,
-        tx: &broadcast::Sender<String>,
+        buf: &Arc<DeployStreamBuffer>,
+        cancel: &CancellationToken,
     ) -> Result<String> {
         let token = load_github_token(&self.pool, &self.crypto)
             .await
@@ -291,14 +974,14 @@ impl DeployEngine {
         let mut min_run_id = project.last_workflow_run_id;
 
         if wire_files {
-            self.update_stage(deployment_id, "wiring", tx, None).await;
+            self.update_stage(deployment_id, "wiring", buf, None).await;
             push_log(
                 logs,
-                tx,
+                buf,
                 &format!("==> Wiring repository {}/{} (branch: {})...", owner, repo, branch),
             );
 
-            // 1. Sync build_arg env vars to GitHub Actions Variables
+            // 1. Sync build_arg env vars in parallel to GitHub Actions Variables
             let env_rows = sqlx::query_as::<_, EnvVarRow>(
                 "SELECT id, project_id, key, value_encrypted, is_build_arg FROM env_vars WHERE project_id = ?1 ORDER BY key ASC",
             )
@@ -306,20 +989,26 @@ impl DeployEngine {
             .fetch_all(&self.pool)
             .await?;
 
+            let mut build_arg_pairs = Vec::new();
             let mut build_arg_keys = Vec::new();
             for row in &env_rows {
                 if row.is_build_arg == 1 {
                     let val = self.crypto.decrypt(&row.value_encrypted)?;
                     push_log(
                         logs,
-                        tx,
+                        buf,
                         &format!("--> Syncing GitHub Actions variable: {}", row.key),
                     );
-                    self.github
-                        .upsert_actions_variable(&token, owner, repo, &row.key, &val)
-                        .await?;
                     build_arg_keys.push(row.key.clone());
+                    build_arg_pairs.push((row.key.clone(), val));
                 }
+            }
+            if !build_arg_pairs.is_empty() {
+                let futs = build_arg_pairs.iter().map(|(k, v)| {
+                    self.github
+                        .upsert_actions_variable(&token, owner, repo, k, v)
+                });
+                try_join_all(futs).await?;
             }
 
             // 2. Ensure Dockerfile exists if auto_dockerfile enabled
@@ -346,10 +1035,10 @@ impl DeployEngine {
                     .unwrap_or_else(|| fw.default_port() as i64)
                     .clamp(1, 65535) as u16;
 
-                    if let Some(df_content) = generate_dockerfile(fw, route_port) {
+                    if let Some(df_content) = generate_dockerfile_for_pm(fw, route_port, "npm") {
                         push_log(
                             logs,
-                            tx,
+                            buf,
                             &format!("--> No {} found; committing {} Dockerfile", df_path, fw.label()),
                         );
                         let _ = self
@@ -368,7 +1057,6 @@ impl DeployEngine {
                 }
             }
 
-            // Capture baseline latest run ID before committing/dispatching workflow
             if let Ok(existing_runs) = self
                 .github
                 .list_workflow_runs(&token, owner, repo, wf_path, branch, 5)
@@ -379,7 +1067,6 @@ impl DeployEngine {
                 }
             }
 
-            // 3. Commit .github/workflows/dockdeck.yml (or dispatch if already up-to-date)
             let wf_yaml = generate_dockdeck_workflow(
                 owner,
                 repo,
@@ -409,13 +1096,13 @@ impl DeployEngine {
             if let Some(commit_sha) = committed {
                 push_log(
                     logs,
-                    tx,
+                    buf,
                     &format!("--> Committed {} ({})", wf_path, &commit_sha[..7.min(commit_sha.len())]),
                 );
             } else {
                 push_log(
                     logs,
-                    tx,
+                    buf,
                     &format!("--> {} is already up-to-date; dispatching workflow run...", wf_path),
                 );
                 self.github
@@ -434,7 +1121,7 @@ impl DeployEngine {
             }
             push_log(
                 logs,
-                tx,
+                buf,
                 &format!("==> Dispatching GitHub Actions workflow on {}/{} ({})...", owner, repo, branch),
             );
             self.github
@@ -442,15 +1129,22 @@ impl DeployEngine {
                 .await?;
         }
 
+        if cancel.is_cancelled() {
+            bail!("Deployment cancelled");
+        }
+
         // 4. Locate the active GitHub Actions run
-        self.update_stage(deployment_id, "building", tx, None).await;
+        self.update_stage(deployment_id, "building", buf, None).await;
         let run = if let Some(rid) = attach_run_id {
             self.github.get_workflow_run(&token, owner, repo, rid).await?
         } else {
-            push_log(logs, tx, "==> Waiting for GitHub Actions runner to pick up job...");
+            push_log(logs, buf, "==> Waiting for GitHub Actions runner to pick up job...");
             let mut found = None;
-            for _ in 0..18 {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+            for _ in 0..24 {
+                tokio::select! {
+                    _ = cancel.cancelled() => bail!("Deployment cancelled"),
+                    _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+                }
                 if let Ok(runs) = self
                     .github
                     .list_workflow_runs(&token, owner, repo, wf_path, branch, 5)
@@ -503,7 +1197,7 @@ impl DeployEngine {
 
         push_log(
             logs,
-            tx,
+            buf,
             &format!(
                 "==> GitHub Actions Run #{} started ({}) — {}",
                 run.id, short_sha, run.html_url
@@ -514,6 +1208,9 @@ impl DeployEngine {
         let mut seen_steps: HashSet<String> = HashSet::new();
         let deadline = Instant::now() + Duration::from_secs(20 * 60);
         let final_run = loop {
+            if cancel.is_cancelled() {
+                bail!("Deployment cancelled");
+            }
             let current = self
                 .github
                 .get_workflow_run(&token, owner, repo, run.id)
@@ -532,7 +1229,7 @@ impl DeployEngine {
                     "conclusion": current.conclusion,
                     "jobs": jobs,
                 });
-                let _ = tx.send(format!("__STAGE__:{}", stage_payload));
+                buf.set_stage("building", &stage_payload.to_string());
 
                 for job in &jobs {
                     for step in &job.steps {
@@ -553,7 +1250,7 @@ impl DeployEngine {
                             };
                             push_log(
                                 logs,
-                                tx,
+                                buf,
                                 &format!("[BUILD] {} {}", symbol, step.name),
                             );
                         }
@@ -567,7 +1264,10 @@ impl DeployEngine {
             if Instant::now() >= deadline {
                 bail!("GitHub Actions build exceeded 20-minute watch timeout");
             }
-            tokio::time::sleep(Duration::from_secs(4)).await;
+            tokio::select! {
+                _ = cancel.cancelled() => bail!("Deployment cancelled"),
+                _ = tokio::time::sleep(Duration::from_millis(2500)) => {}
+            }
         };
 
         let conclusion = final_run
@@ -584,7 +1284,7 @@ impl DeployEngine {
 
         push_log(
             logs,
-            tx,
+            buf,
             &format!("==> GitHub Actions build succeeded for commit {}", short_sha),
         );
 
@@ -594,132 +1294,41 @@ impl DeployEngine {
             "latest".to_string()
         };
 
-        // 6. Pull built image and bring container up
-        self.execute_deploy(deployment_id, project, &image_tag, logs, tx)
-            .await?;
+        // 6. Pull built image and perform zero-downtime swap
+        self.execute_cutover(
+            deployment_id,
+            project,
+            &image_tag,
+            None,
+            false,
+            logs,
+            buf,
+            cancel,
+        )
+        .await?;
 
         Ok(image_tag)
     }
 
-    async fn finalize_deployment(
-        &self,
-        deployment_id: i64,
-        project: &Project,
-        tag: &str,
-        source_owned: &str,
-        result: Result<()>,
-        mut logs: String,
-        tx: &broadcast::Sender<String>,
-    ) {
-        let (status, stage, final_logs) = match result {
-            Ok(()) => {
-                if !project.image_ref.trim().is_empty() {
-                    if let Ok(fp) = self.docker.remote_manifest_fingerprint(&project.image_ref).await {
-                        let _ = sqlx::query(
-                            "UPDATE projects SET last_image_digest = ?1 WHERE id = ?2",
-                        )
-                        .bind(&fp)
-                        .bind(project.id)
-                        .execute(&self.pool)
-                        .await;
-                    }
-                }
-                self.update_stage(deployment_id, "live", tx, None).await;
-                record_activity(
-                    &self.pool,
-                    &project.slug,
-                    "deploy_success",
-                    source_owned,
-                    &format!("Deployment #{} succeeded (tag: {})", deployment_id, tag),
-                    "ok",
-                )
-                .await;
-                ("success", "live", logs)
-            }
-            Err(err) => {
-                let err_str = err.to_string();
-                push_log(&mut logs, tx, &format!("[ERROR] {}", err_str));
-                if let Some(hint) = translate_deploy_error(&format!("{}\n{}", logs, err_str)) {
-                    push_log(&mut logs, tx, &format!("[HINT] {}", hint));
-                }
-                self.update_stage(deployment_id, "failed", tx, None).await;
-                record_activity(
-                    &self.pool,
-                    &project.slug,
-                    "deploy_failed",
-                    source_owned,
-                    &format!("Deployment #{} failed: {}", deployment_id, err_str),
-                    "error",
-                )
-                .await;
-                ("failed", "failed", logs)
-            }
-        };
-
-        let finished_at = Utc::now().to_rfc3339();
-        if let Err(e) = sqlx::query(
-            "UPDATE deployments SET status = ?1, stage = ?2, image_tag = ?3, logs = ?4, finished_at = ?5 WHERE id = ?6",
-        )
-        .bind(status)
-        .bind(stage)
-        .bind(tag)
-        .bind(&final_logs)
-        .bind(&finished_at)
-        .bind(deployment_id)
-        .execute(&self.pool)
-        .await
-        {
-            tracing::error!(error = %e, deployment_id, "Failed to save deployment result");
-        }
-
-        let _ = tx.send(format!("__DONE__:{}", status));
-        let mut guard = self.streams.lock().expect("deploy streams poisoned");
-        guard.remove(&deployment_id);
-    }
-
-    async fn update_stage(
-        &self,
-        deployment_id: i64,
-        stage: &str,
-        tx: &broadcast::Sender<String>,
-        extra: Option<serde_json::Value>,
-    ) {
-        let _ = sqlx::query("UPDATE deployments SET stage = ?1 WHERE id = ?2")
-            .bind(stage)
-            .bind(deployment_id)
-            .execute(&self.pool)
-            .await;
-
-        let mut payload = serde_json::json!({ "stage": stage });
-        if let Some(serde_json::Value::Object(map)) = extra {
-            if let serde_json::Value::Object(ref mut target) = payload {
-                for (k, v) in map {
-                    target.insert(k, v);
-                }
-            }
-        }
-        let _ = tx.send(format!("__STAGE__:{}", payload));
-    }
-
-    async fn execute_deploy(
+    async fn execute_cutover(
         &self,
         deployment_id: i64,
         project: &Project,
         image_tag: &str,
+        image_name_override: Option<&str>,
+        force_skip_pull: bool,
         logs: &mut String,
-        tx: &broadcast::Sender<String>,
+        buf: &Arc<DeployStreamBuffer>,
+        cancel: &CancellationToken,
     ) -> Result<()> {
-        self.update_stage(deployment_id, "pulling", tx, None).await;
+        if cancel.is_cancelled() {
+            bail!("Deployment cancelled");
+        }
+
         let project_dir = self.apps_dir.join(&project.slug);
         fs::create_dir_all(&project_dir)
             .await
             .with_context(|| format!("Failed to create app directory {}", project_dir.display()))?;
-
-        push_log(
-            logs,
-            tx,
-            &format!("==> Preparing deployment for {} (tag: {})", project.slug, image_tag),
-        );
 
         let base_domain = self
             .get_setting("base_domain")
@@ -741,33 +1350,19 @@ impl DeployEngine {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "web".to_string());
 
-        // Prefer saved registry credentials, falling back to connected GitHub account for ghcr.io
-        let mut reg_user = self.get_setting("ghcr_username").await?.unwrap_or_default();
-        let mut reg_token = self.get_setting("ghcr_token").await?.unwrap_or_default();
-        if (reg_user.trim().is_empty() || reg_token.trim().is_empty())
-            && project.image_ref.to_ascii_lowercase().starts_with("ghcr.io/")
-        {
-            if let (Some(gu), Some(gt)) = (
-                self.get_setting("github_username").await?,
-                self.get_setting("github_token").await?,
-            ) {
-                reg_user = gu;
-                reg_token = gt;
-            }
-        }
+        let effective_image = image_name_override
+            .map(str::to_string)
+            .unwrap_or_else(|| project.image_ref.trim().to_string());
 
-        if !reg_user.trim().is_empty() && !reg_token.trim().is_empty() {
-            push_log(logs, tx, &format!("==> Authenticating with {}...", registry_host));
-            let login_out = self
-                .docker
-                .registry_login(&registry_host, reg_user.trim(), reg_token.trim())
-                .await?;
-            for line in login_out.lines() {
-                if !line.trim().is_empty() {
-                    push_log(logs, tx, line.trim());
-                }
-            }
-        }
+        let full_image_ref = if effective_image.is_empty() {
+            String::new()
+        } else {
+            format!("{}:{}", effective_image, image_tag)
+        };
+
+        let skip_pull = force_skip_pull
+            || effective_image.starts_with("dockdeck/")
+            || (!full_image_ref.is_empty() && self.docker.has_local_image(&full_image_ref).await);
 
         let routes = sqlx::query_as::<_, ProjectRoute>(
             "SELECT id, project_id, subdomain, container_service, internal_port FROM project_routes WHERE project_id = ?1 ORDER BY id ASC",
@@ -794,7 +1389,6 @@ impl DeployEngine {
 
         let compose_path = project_dir.join("compose.yml");
         atomic_write_file(&compose_path, compose_yaml.as_bytes(), false).await?;
-        push_log(logs, tx, &format!("==> Wrote {}", compose_path.display()));
 
         let env_rows = sqlx::query_as::<_, EnvVarRow>(
             "SELECT id, project_id, key, value_encrypted, is_build_arg FROM env_vars WHERE project_id = ?1 ORDER BY key ASC",
@@ -805,10 +1399,10 @@ impl DeployEngine {
 
         let mut env_content = String::new();
         env_content.push_str("# Managed by DockDeck — secrets decrypted at deploy time\n");
-        if !project.image_ref.trim().is_empty() {
+        if !effective_image.is_empty() {
             env_content.push_str(&format!(
                 "IMAGE_NAME={}\n",
-                format_env_value(project.image_ref.trim())
+                format_env_value(&effective_image)
             ));
         }
         env_content.push_str(&format!("IMAGE_TAG={}\n", format_env_value(image_tag)));
@@ -822,53 +1416,335 @@ impl DeployEngine {
         atomic_write_file(&env_path, env_content.as_bytes(), true).await?;
         push_log(
             logs,
-            tx,
+            buf,
             &format!(
-                "==> Wrote {} ({} variables, mode 0600)",
-                env_path.display(),
+                "==> Synced compose.yml & .env ({} variables)",
                 env_rows.len()
             ),
         );
 
-        push_log(logs, tx, "==> Running: docker compose pull");
-        let (pull_ok, _) = self
-            .docker
-            .run_compose_streaming(&project_dir, &project.slug, &["pull"], |line| {
-                push_log(logs, tx, &line);
-            })
-            .await?;
-        if !pull_ok {
-            anyhow::bail!("docker compose pull exited with non-zero status");
-        }
-
-        self.update_stage(deployment_id, "starting", tx, None).await;
-        push_log(logs, tx, "==> Running: docker compose up -d --remove-orphans");
-        let (up_ok, _) = self
-            .docker
-            .run_compose_streaming(
-                &project_dir,
-                &project.slug,
-                &["up", "-d", "--remove-orphans"],
-                |line| {
-                    push_log(logs, tx, &line);
-                },
-            )
-            .await?;
-        if !up_ok {
-            anyhow::bail!("docker compose up exited with non-zero status");
-        }
-
-        push_log(logs, tx, "==> Running: docker image prune -f");
-        if let Ok(prune_out) = self.docker.prune_dangling_images().await {
-            for line in prune_out.lines() {
-                if !line.trim().is_empty() {
-                    push_log(logs, tx, line.trim());
+        if !skip_pull {
+            self.update_stage(deployment_id, "pulling", buf, None).await;
+            let mut reg_user = self.get_setting("ghcr_username").await?.unwrap_or_default();
+            let mut reg_token = self.get_setting("ghcr_token").await?.unwrap_or_default();
+            if (reg_user.trim().is_empty() || reg_token.trim().is_empty())
+                && effective_image.to_ascii_lowercase().starts_with("ghcr.io/")
+            {
+                if let (Some(gu), Some(gt)) = (
+                    self.get_setting("github_username").await?,
+                    self.get_setting("github_token").await?,
+                ) {
+                    reg_user = gu;
+                    reg_token = gt;
                 }
+            }
+
+            if !reg_user.trim().is_empty() && !reg_token.trim().is_empty() {
+                let login_out = self
+                    .docker
+                    .registry_login(&registry_host, reg_user.trim(), reg_token.trim())
+                    .await?;
+                if !login_out.trim().is_empty() {
+                    push_log(logs, buf, login_out.trim());
+                }
+            }
+
+            push_log(logs, buf, "==> Pulling image: docker compose pull");
+            let (pull_ok, _) = self
+                .docker
+                .run_compose_streaming_cancellable(
+                    &project_dir,
+                    &project.slug,
+                    &["pull"],
+                    Some(cancel),
+                    |line| {
+                        push_log(logs, buf, &line);
+                    },
+                )
+                .await?;
+            if !pull_ok {
+                anyhow::bail!("docker compose pull exited with non-zero status");
+            }
+        } else {
+            push_log(
+                logs,
+                buf,
+                &format!("--> Local image {} ready — skipped registry pull", full_image_ref),
+            );
+        }
+
+        // Snapshot existing containers before cutover for zero-downtime blue/green swap
+        let before_summary = self.docker.project_summary(&project.slug).await;
+        let old_ids: Vec<String> = before_summary
+            .container_ids
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        let old_set: HashSet<String> = old_ids.iter().cloned().collect();
+
+        let unique_services: HashSet<&str> = routes
+            .iter()
+            .map(|r| r.container_service.as_str())
+            .collect();
+        let can_blue_green = project.compose_mode == "simple_image"
+            && !old_ids.is_empty()
+            && unique_services.len() == 1;
+
+        self.update_stage(deployment_id, "starting", buf, None).await;
+
+        if can_blue_green {
+            let svc = unique_services.into_iter().next().unwrap_or("app");
+            let scale_target = old_ids.len() + 1;
+            let scale_arg = format!("{}={}", svc, scale_target);
+            push_log(
+                logs,
+                buf,
+                &format!("==> Zero-downtime cutover: starting green slot ({})", scale_arg),
+            );
+
+            let (up_ok, _) = self
+                .docker
+                .run_compose_streaming_cancellable(
+                    &project_dir,
+                    &project.slug,
+                    &["up", "-d", "--no-deps", "--scale", &scale_arg, "--no-recreate"],
+                    Some(cancel),
+                    |line| {
+                        push_log(logs, buf, &line);
+                    },
+                )
+                .await?;
+
+            if !up_ok {
+                anyhow::bail!("Failed to start new container slot");
+            }
+
+            self.update_stage(deployment_id, "healthcheck", buf, None).await;
+            let after_summary = self.docker.project_summary(&project.slug).await;
+            let new_ids: Vec<String> = after_summary
+                .container_ids
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| !old_set.contains(id))
+                .collect();
+
+            if new_ids.is_empty() {
+                push_log(logs, buf, "--> Container state unchanged; falling back to compose up");
+                let (reup_ok, _) = self
+                    .docker
+                    .run_compose_streaming_cancellable(
+                        &project_dir,
+                        &project.slug,
+                        &["up", "-d", "--remove-orphans"],
+                        Some(cancel),
+                        |line| {
+                            push_log(logs, buf, &line);
+                        },
+                    )
+                    .await?;
+                if !reup_ok {
+                    anyhow::bail!("docker compose up exited with non-zero status");
+                }
+            } else {
+                push_log(
+                    logs,
+                    buf,
+                    &format!("==> Verifying new container readiness ({} instance)...", new_ids.len()),
+                );
+                if let Err(err) = self
+                    .docker
+                    .wait_containers_ready(&new_ids, Duration::from_secs(30))
+                    .await
+                {
+                    push_log(
+                        logs,
+                        buf,
+                        &format!("[ROLLBACK] New slot failed healthcheck ({}); keeping previous live container.", err),
+                    );
+                    for nid in &new_ids {
+                        let _ = self.docker.remove_container_force(nid).await;
+                    }
+                    return Err(err);
+                }
+
+                push_log(
+                    logs,
+                    buf,
+                    "--> Green slot healthy; draining and removing previous container(s)...",
+                );
+                for oid in &old_ids {
+                    let _ = self.docker.stop_container(oid).await;
+                    let _ = self.docker.remove_container_force(oid).await;
+                }
+                push_log(logs, buf, "--> Zero-downtime swap complete.");
+            }
+        } else {
+            push_log(logs, buf, "==> Starting containers: docker compose up -d --remove-orphans");
+            let (up_ok, _) = self
+                .docker
+                .run_compose_streaming_cancellable(
+                    &project_dir,
+                    &project.slug,
+                    &["up", "-d", "--remove-orphans"],
+                    Some(cancel),
+                    |line| {
+                        push_log(logs, buf, &line);
+                    },
+                )
+                .await?;
+            if !up_ok {
+                anyhow::bail!("docker compose up exited with non-zero status");
+            }
+
+            self.update_stage(deployment_id, "healthcheck", buf, None).await;
+            let after_summary = self.docker.project_summary(&project.slug).await;
+            let target_ids: Vec<String> = after_summary
+                .container_ids
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| !old_set.contains(id))
+                .collect();
+            if !target_ids.is_empty() {
+                push_log(logs, buf, "==> Waiting for container readiness...");
+                self.docker
+                    .wait_containers_ready(&target_ids, Duration::from_secs(30))
+                    .await?;
             }
         }
 
-        push_log(logs, tx, "==> Deployment completed successfully.");
+        push_log(logs, buf, "==> Deployment is live behind Traefik.");
         Ok(())
+    }
+
+    async fn finalize_deployment(
+        &self,
+        deployment_id: i64,
+        project: &Project,
+        tag: &str,
+        source_owned: &str,
+        started_instant: Instant,
+        cancel: &CancellationToken,
+        result: Result<()>,
+        mut logs: String,
+        buf: &Arc<DeployStreamBuffer>,
+    ) {
+        let duration_ms = started_instant.elapsed().as_millis() as i64;
+        let (status, stage, final_logs) = match result {
+            Ok(()) => {
+                if !project.image_ref.trim().is_empty() && !project.image_ref.starts_with("dockdeck/") {
+                    if let Ok(fp) = self.docker.remote_manifest_fingerprint(&project.image_ref).await {
+                        let _ = sqlx::query(
+                            "UPDATE projects SET last_image_digest = ?1 WHERE id = ?2",
+                        )
+                        .bind(&fp)
+                        .bind(project.id)
+                        .execute(&self.pool)
+                        .await;
+                    }
+                }
+                self.update_stage(deployment_id, "live", buf, None).await;
+                record_activity(
+                    &self.pool,
+                    &project.slug,
+                    "deploy_success",
+                    source_owned,
+                    &format!(
+                        "Deployment #{} succeeded in {:.1}s (tag: {})",
+                        deployment_id,
+                        duration_ms as f64 / 1000.0,
+                        tag
+                    ),
+                    "ok",
+                )
+                .await;
+
+                // Prune dangling layers asynchronously so the live transition is never delayed
+                let docker_bg = self.docker.clone();
+                tokio::spawn(async move {
+                    let _ = docker_bg.prune_dangling_images().await;
+                });
+
+                ("success", "live", logs)
+            }
+            Err(err) => {
+                let err_str = err.to_string();
+                let is_cancelled = cancel.is_cancelled() || err_str.contains("Deployment cancelled");
+                if is_cancelled {
+                    push_log(&mut logs, buf, "==> Deployment cancelled.");
+                    self.update_stage(deployment_id, "cancelled", buf, None).await;
+                    record_activity(
+                        &self.pool,
+                        &project.slug,
+                        "deploy_cancelled",
+                        source_owned,
+                        &format!("Deployment #{} cancelled", deployment_id),
+                        "warn",
+                    )
+                    .await;
+                    ("cancelled", "cancelled", logs)
+                } else {
+                    push_log(&mut logs, buf, &format!("[ERROR] {}", err_str));
+                    if let Some(hint) = translate_deploy_error(&format!("{}\n{}", logs, err_str)) {
+                        push_log(&mut logs, buf, &format!("[HINT] {}", hint));
+                    }
+                    self.update_stage(deployment_id, "failed", buf, None).await;
+                    record_activity(
+                        &self.pool,
+                        &project.slug,
+                        "deploy_failed",
+                        source_owned,
+                        &format!("Deployment #{} failed: {}", deployment_id, err_str),
+                        "error",
+                    )
+                    .await;
+                    ("failed", "failed", logs)
+                }
+            }
+        };
+
+        let finished_at = Utc::now().to_rfc3339();
+        if let Err(e) = sqlx::query(
+            "UPDATE deployments SET status = ?1, stage = ?2, image_tag = ?3, logs = ?4, finished_at = ?5, duration_ms = ?6 WHERE id = ?7",
+        )
+        .bind(status)
+        .bind(stage)
+        .bind(tag)
+        .bind(&final_logs)
+        .bind(&finished_at)
+        .bind(duration_ms)
+        .bind(deployment_id)
+        .execute(&self.pool)
+        .await
+        {
+            tracing::error!(error = %e, deployment_id, "Failed to save deployment result");
+        }
+
+        buf.finish(status);
+        self.clear_deploy_slot(&project.slug, deployment_id);
+    }
+
+    async fn update_stage(
+        &self,
+        deployment_id: i64,
+        stage: &str,
+        buf: &Arc<DeployStreamBuffer>,
+        extra: Option<serde_json::Value>,
+    ) {
+        let _ = sqlx::query("UPDATE deployments SET stage = ?1 WHERE id = ?2")
+            .bind(stage)
+            .bind(deployment_id)
+            .execute(&self.pool)
+            .await;
+
+        let mut payload = serde_json::json!({ "stage": stage });
+        if let Some(serde_json::Value::Object(map)) = extra {
+            if let serde_json::Value::Object(ref mut target) = payload {
+                for (k, v) in map {
+                    target.insert(k, v);
+                }
+            }
+        }
+        buf.set_stage(stage, &payload.to_string());
     }
 
     async fn get_setting(&self, key: &str) -> Result<Option<String>> {
@@ -884,10 +1760,10 @@ impl DeployEngine {
     }
 }
 
-fn push_log(logs: &mut String, tx: &broadcast::Sender<String>, line: &str) {
+fn push_log(logs: &mut String, buf: &Arc<DeployStreamBuffer>, line: &str) {
     logs.push_str(line);
     logs.push('\n');
-    let _ = tx.send(line.to_string());
+    buf.push_line(line);
 }
 
 fn format_env_value(val: &str) -> String {

@@ -194,10 +194,10 @@ pub fn detect_anomalies(
                 severity: "Critical".into(),
                 severity_class: "ledger-tag-crimson".into(),
                 category: "Power".into(),
-                title: format!("ThinkPad on battery ({}%)", bat),
+                title: format!("Host on battery ({}%)", bat),
                 detail: "AC power appears disconnected and battery is low.".into(),
-                action_label: None,
-                action_href: None,
+                action_label: Some("System Control".into()),
+                action_href: Some("/system".into()),
             });
         }
     }

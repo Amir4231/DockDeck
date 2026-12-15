@@ -76,13 +76,10 @@ pub fn generate_simple_compose(
     for (svc_name, svc_routes) in services {
         yaml.push_str(&format!("  {}:\n", svc_name));
         yaml.push_str("    image: ${IMAGE_NAME}:${IMAGE_TAG:-latest}\n");
-        yaml.push_str(&format!(
-            "    container_name: {}-{}\n",
-            slug, svc_name
-        ));
         yaml.push_str("    env_file:\n");
         yaml.push_str("      - .env\n");
         yaml.push_str("    restart: unless-stopped\n");
+        yaml.push_str("    stop_grace_period: 10s\n");
         if let Some(mem_mb) = limits.memory_limit_mb {
             yaml.push_str(&format!("    mem_limit: {}m\n", mem_mb));
         }
@@ -164,6 +161,8 @@ mod tests {
         let out = generate_simple_compose("kitarai", "amirdevs.org", &routes, &limits).unwrap();
 
         assert!(out.contains("image: ${IMAGE_NAME}:${IMAGE_TAG:-latest}"));
+        assert!(!out.contains("container_name:"));
+        assert!(out.contains("stop_grace_period: 10s"));
         assert!(out.contains("env_file:\n      - .env"));
         assert!(out.contains("restart: unless-stopped"));
         assert!(out.contains("mem_limit: 512m"));

@@ -27,10 +27,10 @@ export function TerminalView({
       fontSize: 13,
       fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       theme: {
-        background: "#0b0b0b",
-        foreground: "#eeeeee",
-        cursor: "#06b6d4",
-        selectionBackground: "rgba(6, 182, 212, 0.3)",
+        background: "#141416",
+        foreground: "#f4f4f5",
+        cursor: "#f25438",
+        selectionBackground: "rgba(242, 84, 56, 0.25)",
       },
       convertEol: false,
       scrollback: 2500,
@@ -94,7 +94,7 @@ export function TerminalView({
   }, [containerId, reconnectSeq]);
 
   return (
-    <div className="rounded-xl overflow-hidden border border-[var(--dd-border)] bg-[#0B1120]">
+    <div className="rounded-xl overflow-hidden border border-[var(--dd-border)] bg-[#16161b]">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[var(--dd-border)] bg-[var(--dd-surface)]">
         <div className="flex items-center gap-2 min-w-0">
           <TerminalSquare size={14} className="text-[var(--dd-accent)] shrink-0" />

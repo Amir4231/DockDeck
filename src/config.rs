@@ -14,6 +14,7 @@ pub struct AppConfig {
     pub github_client_id: Option<String>,
     pub github_client_secret: Option<String>,
     pub public_url: Option<String>,
+    pub update_repo: String,
 }
 
 impl AppConfig {
@@ -43,6 +44,11 @@ impl AppConfig {
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
+        let update_repo = env::var("DOCKDECK_UPDATE_REPO")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Amir4231/DockDeck".to_string());
 
         let master_key_raw = env::var("MASTER_KEY").context(
             "MASTER_KEY environment variable is required (64-char hex string or 32-byte base64)",
@@ -59,7 +65,39 @@ impl AppConfig {
             github_client_id,
             github_client_secret,
             public_url,
+            update_repo,
         })
+    }
+
+    /// Extracts the SQLite file path from `database_url` (returns `None` for `:memory:`).
+    pub fn sqlite_path(&self) -> Option<PathBuf> {
+        let trimmed = self.database_url.trim();
+        if trimmed.contains(":memory:") {
+            return None;
+        }
+        let without_scheme = trimmed
+            .strip_prefix("sqlite://")
+            .or_else(|| trimmed.strip_prefix("sqlite:"))
+            .unwrap_or(trimmed);
+        let path_part = without_scheme.split('?').next().unwrap_or("").trim();
+        if path_part.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(path_part))
+        }
+    }
+
+    /// Returns the runtime data directory containing the SQLite database (for backups & updates).
+    pub fn data_dir(&self) -> PathBuf {
+        if let Some(db_path) = self.sqlite_path() {
+            if let Some(parent) = db_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    return parent.to_path_buf();
+                }
+            }
+            return PathBuf::from(".");
+        }
+        PathBuf::from("/srv/dockdeck")
     }
 }
 

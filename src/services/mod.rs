@@ -1,6 +1,7 @@
 pub mod actions_watcher;
 pub mod activity;
 pub mod anomaly;
+pub mod archive;
 pub mod auth;
 pub mod auto_deploy;
 pub mod compose_gen;
@@ -11,7 +12,9 @@ pub mod docker;
 pub mod error_translator;
 pub mod framework_detect;
 pub mod github;
+pub mod system_control;
 pub mod telemetry;
 pub mod telemetry_history;
+pub mod updater;
 pub mod validation;
 pub mod workflow_gen;

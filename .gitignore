@@ -1,5 +1,7 @@
 /target
 /apps
+/backups
+/updates
 /web/node_modules
 /web/dist
 /.agents

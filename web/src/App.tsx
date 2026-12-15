@@ -8,6 +8,7 @@ import { NewProjectPage } from "./pages/NewProjectPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { DatabasesPage } from "./pages/DatabasesPage";
 import { TelemetryPage } from "./pages/TelemetryPage";
+import { SystemControlPage } from "./pages/SystemControlPage";
 import { ActivityPage } from "./pages/ActivityPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -68,6 +69,7 @@ function AppInner() {
         <Route path="/projects/:slug" element={<ProjectDetailPage onRefreshShell={refreshShell} />} />
         <Route path="/databases" element={<DatabasesPage onRefreshShell={refreshShell} />} />
         <Route path="/telemetry" element={<TelemetryPage />} />
+        <Route path="/system" element={<SystemControlPage />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage onRefreshShell={refreshShell} />} />
         <Route path="*" element={<Navigate to="/" replace />} />

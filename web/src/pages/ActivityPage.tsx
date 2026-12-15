@@ -27,7 +27,7 @@ export function ActivityPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="font-mono text-xs text-[var(--nf-muted)]">
+        <div className="text-xs text-[var(--nf-muted)] tabular-nums">
           Showing {events.length} recent audit event(s)
         </div>
         <div className="flex flex-col sm:flex-row gap-2">
@@ -75,8 +75,8 @@ export function ActivityPage() {
                   </div>
                   <p className="text-xs text-[var(--nf-soft)] break-words">{ev.summary}</p>
                 </div>
-                <div className="font-mono text-[11px] text-[var(--nf-faint)] shrink-0 tabular-nums">
-                  {ev.actor_label} · {ev.created_at}
+                <div className="text-[11px] text-[var(--nf-faint)] shrink-0 tabular-nums">
+                  {ev.actor_label} ({ev.created_at})
                 </div>
               </div>
             ))}

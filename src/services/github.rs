@@ -90,6 +90,14 @@ pub struct CommitAuthor {
     pub name: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct BranchHeadCommit {
+    pub sha: String,
+    pub message: String,
+    pub author: String,
+    pub etag: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowStep {
     pub name: String,
@@ -738,6 +746,165 @@ impl GitHubClient {
         }
         let body: ApiJobsResponse = resp.json().await.context("Failed to parse workflow jobs")?;
         Ok(body.jobs)
+    }
+
+    /// Fetches the head commit of a branch with optional `If-None-Match` ETag conditional request.
+    /// Returns `Ok(None)` when GitHub responds `304 Not Modified` (costs 0 API rate-limit quota).
+    pub async fn get_branch_head_commit(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<BranchHeadCommit>> {
+        let url = format!(
+            "{}/repos/{}/{}/commits/{}",
+            GITHUB_API,
+            owner,
+            repo,
+            urlencoding::encode(branch)
+        );
+        let mut req = self.authed_get(token, &url);
+        if let Some(etag) = if_none_match.filter(|s| !s.trim().is_empty()) {
+            req = req.header("If-None-Match", etag);
+        }
+        let resp = req
+            .send()
+            .await
+            .context("Failed to fetch branch head commit")?;
+
+        if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            bail!("GitHub commit lookup failed ({}): {}", st, txt);
+        }
+
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+
+        #[derive(Deserialize)]
+        struct ApiCommitInnerAuthor {
+            #[serde(default)]
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct ApiCommitInner {
+            #[serde(default)]
+            message: String,
+            #[serde(default)]
+            author: Option<ApiCommitInnerAuthor>,
+        }
+        #[derive(Deserialize)]
+        struct ApiBranchCommit {
+            sha: String,
+            commit: ApiCommitInner,
+        }
+
+        let parsed: ApiBranchCommit = resp
+            .json()
+            .await
+            .context("Failed to parse branch commit payload")?;
+        let message = parsed
+            .commit
+            .message
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let author = parsed
+            .commit
+            .author
+            .map(|a| a.name)
+            .unwrap_or_default();
+
+        Ok(Some(BranchHeadCommit {
+            sha: parsed.sha,
+            message,
+            author,
+            etag,
+        }))
+    }
+
+    /// Downloads a compressed `.tar.gz` archive of the repository at `ref_or_sha`.
+    pub async fn download_tarball(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        ref_or_sha: &str,
+    ) -> Result<Vec<u8>> {
+        let url = format!(
+            "{}/repos/{}/{}/tarball/{}",
+            GITHUB_API,
+            owner,
+            repo,
+            urlencoding::encode(ref_or_sha)
+        );
+        let resp = self
+            .authed_get(token, &url)
+            .send()
+            .await
+            .context("Failed to download repository tarball")?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            bail!("GitHub tarball download failed ({}): {}", st, txt);
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .context("Failed to read repository tarball bytes")?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Registers a GitHub `push` webhook on the target repository for instant webhook deploys.
+    pub async fn create_repo_webhook(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        webhook_url: &str,
+        secret: &str,
+    ) -> Result<i64> {
+        let url = format!("{}/repos/{}/{}/hooks", GITHUB_API, owner, repo);
+        let payload = serde_json::json!({
+            "name": "web",
+            "active": true,
+            "events": ["push"],
+            "config": {
+                "url": webhook_url,
+                "content_type": "json",
+                "secret": secret,
+                "insecure_ssl": "0"
+            }
+        });
+        let resp = self
+            .authed_post(token, &url)
+            .json(&payload)
+            .send()
+            .await
+            .context("Failed to register GitHub webhook")?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            bail!("GitHub webhook registration failed ({}): {}", st, txt);
+        }
+        #[derive(Deserialize)]
+        struct HookResp {
+            id: i64,
+        }
+        let hook: HookResp = resp
+            .json()
+            .await
+            .context("Failed to parse GitHub webhook response")?;
+        Ok(hook.id)
     }
 }
 

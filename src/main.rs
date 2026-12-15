@@ -15,6 +15,19 @@ use crate::state::AppState;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version" | "-V") => {
+            println!("dockdeck {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--check-config") => {
+            let _ = AppConfig::from_env()?;
+            println!("config ok (version {})", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -49,6 +62,13 @@ async fn main() -> anyhow::Result<()> {
         state.crypto.clone(),
         state.github.clone(),
         state.deploy.clone(),
+    );
+
+    // Spawn opt-in AC-loss / critical-battery power automation watchdog
+    services::system_control::spawn_power_automation_watcher(
+        state.pool.clone(),
+        state.crypto.clone(),
+        state.system_control.clone(),
     );
 
     let app = routes::build_router(state);

@@ -14,13 +14,17 @@ import {
   RotateCw,
   Square,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   apiFetch,
+  apiUpload,
   EnvVarItem,
   ManagedDatabaseView,
   ProjectDetailResponse,
 } from "../lib/api";
+import { PackedDrop } from "../lib/tarPacker";
+import { DropDeployZone } from "../components/DropDeployZone";
 import {
   Button,
   CopyChip,
@@ -93,6 +97,9 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
   const [editMem, setEditMem] = useState("");
   const [editCpu, setEditCpu] = useState("");
   const [editAutoDeploy, setEditAutoDeploy] = useState(false);
+  const [editBuildMode, setEditBuildMode] = useState("local_buildkit");
+  const [dropOpen, setDropOpen] = useState(false);
+  const [dropUploading, setDropUploading] = useState(false);
   const [editComposeMode, setEditComposeMode] = useState<"simple_image" | "custom_compose">("simple_image");
   const [editCustomYaml, setEditCustomYaml] = useState("");
   const [editRoutes, setEditRoutes] = useState<
@@ -115,6 +122,7 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
       setEditMem(res.project.memory_limit_mb ? String(res.project.memory_limit_mb) : "");
       setEditCpu(res.project.cpu_limit);
       setEditAutoDeploy(res.project.auto_deploy === 1);
+      setEditBuildMode(res.project.build_mode || "local_buildkit");
       setEditComposeMode(
         res.project.compose_mode === "custom_compose" ? "custom_compose" : "simple_image"
       );
@@ -236,7 +244,7 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
       .catch(() => {});
   }, [tab, slug]);
 
-  const triggerDeploy = async (mode?: "github" | "pull", wireFiles = false) => {
+  const triggerDeploy = async (mode?: "local_buildkit" | "github_actions" | "github" | "pull", wireFiles = false) => {
     setBusyAction("deploy");
     try {
       const res = await apiFetch<{ deployment_id: number }>(`/api/v1/projects/${slug}/deploy`, {
@@ -254,6 +262,37 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
       pushToast(e instanceof Error ? e.message : "Failed to trigger deploy", "error");
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleCancelDeploy = async () => {
+    setBusyAction("cancel");
+    try {
+      await apiFetch(`/api/v1/projects/${slug}/deployments/cancel`, { method: "POST" });
+      pushToast("Cancellation requested");
+    } catch (e: unknown) {
+      pushToast(e instanceof Error ? e.message : "Failed to cancel deployment", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDropUpload = async (packed: PackedDrop) => {
+    setDropUploading(true);
+    try {
+      const res = await apiUpload<{ deployment_id: number }>(
+        `/api/v1/projects/${slug}/deploy/upload`,
+        packed.blob,
+        { "X-DockDeck-Label": encodeURIComponent(packed.filename) }
+      );
+      setDropOpen(false);
+      setWatchDeployId(res.deployment_id);
+      setSearchParams({ deploy_id: String(res.deployment_id) });
+      pushToast(`Uploaded ${packed.filename} — BuildKit deployment #${res.deployment_id} started`);
+    } catch (e: unknown) {
+      pushToast(e instanceof Error ? e.message : "Drop upload failed", "error");
+    } finally {
+      setDropUploading(false);
     }
   };
 
@@ -378,6 +417,7 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
           cpu_limit: editCpu,
           auto_deploy: editAutoDeploy,
           auto_deploy_interval_secs: 60,
+          build_mode: editBuildMode,
           routes: editRoutes.map((r) => {
             const sub = r.subdomain.trim().toLowerCase();
             return {
@@ -416,6 +456,16 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
 
   const { project } = data;
   const isGithubLinked = Boolean(project.github_owner && project.github_repo);
+  const activeDep = data.deployments.find((d) => d.id === watchDeployId);
+  const activeBuildMode = activeDep?.build_mode || project.build_mode || "local_buildkit";
+  const engineMeta =
+    project.build_mode === "local_buildkit"
+      ? { label: "Local BuildKit", variant: "teal" as const }
+      : project.build_mode === "upload"
+        ? { label: "Drag & Drop", variant: "cyan" as const }
+        : project.build_mode === "github_actions"
+          ? { label: "GitHub Actions", variant: "slate" as const }
+          : { label: "Docker Image", variant: "slate" as const };
 
   return (
     <div className="space-y-6">
@@ -429,6 +479,7 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
             <LedgerTag variant={ledgerVariantFromClass(data.container_status_class)} dot>
               {data.container_status_label}
             </LedgerTag>
+            <LedgerTag variant={engineMeta.variant}>{engineMeta.label}</LedgerTag>
             {isGithubLinked && (
               <LedgerTag variant="cyan">
                 <GitBranch size={11} />
@@ -458,11 +509,28 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
           <Button
             variant="primary"
             size="sm"
-            disabled={busyAction === "deploy" || data.is_deploying}
-            onClick={() => triggerDeploy(isGithubLinked ? "github" : "pull", false)}
+            disabled={busyAction === "deploy" || project.build_mode === "upload"}
+            onClick={() => triggerDeploy(undefined, false)}
           >
             <RotateCw size={13} className={data.is_deploying ? "animate-spin" : ""} />
-            <span>{isGithubLinked ? "Build & Deploy" : "Deploy Latest"}</span>
+            <span>
+              {project.build_mode === "upload"
+                ? "Drop Build Below"
+                : isGithubLinked
+                  ? "Build & Deploy"
+                  : "Deploy Latest"}
+            </span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setTab("deployments");
+              setDropOpen((v) => !v);
+            }}
+          >
+            <Upload size={12} className="text-[var(--dd-accent)]" />
+            <span>Drop Build</span>
           </Button>
           {data.running_count > 0 ? (
             <>
@@ -486,10 +554,10 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
 
       {/* Live Deploy Console */}
       {watchDeployId && (
-        <Frame className="p-4 sm:p-5 space-y-4">
+        <Frame stageFrame className="p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="font-mono text-xs font-semibold text-[var(--nf-ink)]">
+              <span className="text-xs font-semibold text-[var(--nf-ink)] tabular-nums">
                 Deployment #{watchDeployId}
               </span>
               <LedgerTag
@@ -498,7 +566,9 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
                     ? "emerald"
                     : deployDoneStatus === "failed"
                       ? "crimson"
-                      : "amber"
+                      : deployDoneStatus === "cancelled"
+                        ? "slate"
+                        : "amber"
                 }
                 dot
               >
@@ -506,14 +576,23 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
                   ? "Succeeded"
                   : deployDoneStatus === "failed"
                     ? "Failed"
-                    : "In Progress"}
+                    : deployDoneStatus === "cancelled"
+                      ? "Cancelled"
+                      : "In Progress"}
               </LedgerTag>
             </div>
-            {deployDoneStatus && (
-              <Button size="sm" onClick={() => setWatchDeployId(null)}>
-                Close Console
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <CopyChip
+                value={deployLogs.join("\n")}
+                label={deployDoneStatus === "failed" ? "Copy Error Logs" : "Copy Logs"}
+                disabled={deployLogs.length === 0}
+              />
+              {deployDoneStatus && (
+                <Button size="sm" onClick={() => setWatchDeployId(null)}>
+                  Close Console
+                </Button>
+              )}
+            </div>
           </div>
 
           {/* 21st.dev Live 4-Stage Pipeline Visualizer */}
@@ -524,6 +603,9 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
             branch={project.github_branch}
             latestLogLine={deployLogs[deployLogs.length - 1]}
             slug={slug}
+            buildMode={activeBuildMode}
+            onCancel={!deployDoneStatus ? handleCancelDeploy : undefined}
+            cancelling={busyAction === "cancel"}
           />
 
           {/* GitHub Actions Job Steps */}
@@ -562,7 +644,7 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
           )}
 
           {/* Live Terminal Output */}
-          <div className="border border-[var(--nf-line)] bg-[#080808] p-3 font-mono text-xs leading-relaxed max-h-72 overflow-y-auto space-y-0.5">
+          <div className="rounded-lg border border-[var(--nf-line)] bg-[#16161b] p-3 font-mono text-xs leading-relaxed max-h-72 overflow-y-auto space-y-0.5">
             {deployLogs.map((line, i) => (
               <div
                 key={i}
@@ -602,71 +684,107 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
 
       {/* TAB 1: Deployments & Rollback */}
       {tab === "deployments" && (
-        <Frame className="p-4 sm:p-5 space-y-3">
-          {data.deployments.length === 0 ? (
-            <div className="nf-card p-6 text-center text-xs text-[var(--nf-muted)]">
-              No deployments recorded yet. Click Build & Deploy above to launch your first build.
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--nf-line)] border border-[var(--nf-line)]">
-              {data.deployments.map((d) => (
-                <div key={d.id} className="p-3.5 bg-[var(--nf-card)] space-y-2">
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <LedgerTag variant={ledgerVariantFromClass(d.status_class)} dot>
-                        {d.status_label}
-                      </LedgerTag>
-                      <span className="font-mono text-xs font-semibold text-[var(--nf-ink)]">
-                        #{d.id} · {d.image_tag}
-                      </span>
-                      <span className="font-mono text-[11px] text-[var(--nf-muted)]">
-                        {d.trigger_label}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {d.github_run_url && (
-                        <a
-                          href={d.github_run_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="nf-btn nf-btn-secondary nf-btn-sm font-mono"
-                        >
-                          <span>Actions Run</span>
-                          <ExternalLink size={11} />
-                        </a>
-                      )}
-                      <Button size="sm" onClick={() => setWatchDeployId(d.id)}>
-                        View Logs
-                      </Button>
-                      {d.status === "success" && (
-                        <Button
-                          size="sm"
-                          disabled={busyAction === `rollback:${d.id}`}
-                          onClick={() => handleRollback(d.id)}
-                        >
-                          <RotateCcw size={11} />
-                          <span>Rollback</span>
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  {(d.commit_message || d.commit_sha) && (
-                    <div className="font-mono text-[11px] text-[var(--nf-muted)] flex flex-wrap gap-2">
-                      {d.commit_sha && (
-                        <span className="text-[var(--nf-accent)]">{d.commit_sha.slice(0, 7)}</span>
-                      )}
-                      {d.commit_message && <span className="text-[var(--nf-soft)]">{d.commit_message}</span>}
-                      {d.commit_author && <span>by {d.commit_author}</span>}
-                    </div>
-                  )}
-                  <div className="font-mono text-[11px] text-[var(--nf-faint)]">
-                    Started {d.started_at} · Finished {d.finished_at}
-                  </div>
-                </div>
-              ))}
-            </div>
+        <div className="space-y-4">
+          {(project.build_mode === "upload" || dropOpen) && (
+            <Frame className="p-4">
+              <DropDeployZone
+                compact
+                label={`Drop new bundle to redeploy ${project.name}`}
+                busy={dropUploading}
+                onPacked={handleDropUpload}
+                onError={(msg) => pushToast(msg, "error")}
+              />
+            </Frame>
           )}
-        </Frame>
+          <Frame className="p-4 sm:p-5 space-y-3">
+            {data.deployments.length === 0 ? (
+              <div className="surface-well p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-[var(--dd-ink)]">
+                    Ready for first deployment
+                  </div>
+                  <p className="text-xs text-[var(--nf-muted)]">
+                    Trigger a build with {engineMeta.label} or drop a local folder above.
+                  </p>
+                </div>
+                {project.build_mode !== "upload" && (
+                  <Button variant="primary" size="sm" onClick={() => triggerDeploy(undefined, false)}>
+                    Build & Deploy
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--nf-line)] rounded-lg overflow-hidden border border-[var(--nf-line)]">
+                {data.deployments.map((d) => (
+                  <div key={d.id} className="p-3.5 bg-[var(--nf-card)] space-y-2">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <LedgerTag variant={ledgerVariantFromClass(d.status_class)} dot>
+                          {d.status_label}
+                        </LedgerTag>
+                        <span className="text-xs font-semibold text-[var(--nf-ink)] tabular-nums">
+                          #{d.id}
+                        </span>
+                        <span className="font-mono text-xs text-[var(--nf-soft)]">{d.image_tag}</span>
+                        <span className="text-xs text-[var(--nf-muted)]">
+                          {d.trigger_label}
+                        </span>
+                        {d.duration_label && (
+                          <span className="px-1.5 py-0.5 rounded-[3px] border border-[var(--dd-border)] bg-[var(--dd-well)] text-[11px] font-medium tabular-nums text-[var(--dd-teal)]">
+                            {d.duration_label}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {d.github_run_url && (
+                          <a
+                            href={d.github_run_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="nf-btn nf-btn-secondary nf-btn-sm"
+                          >
+                            <span>Actions Run</span>
+                            <ExternalLink size={11} />
+                          </a>
+                        )}
+                        <Button size="sm" onClick={() => setWatchDeployId(d.id)}>
+                          View Logs
+                        </Button>
+                        <CopyChip
+                          value={d.logs}
+                          label={d.status === "failed" ? "Copy Error" : "Copy Logs"}
+                          disabled={!d.logs}
+                        />
+                        {d.status === "success" && (
+                          <Button
+                            size="sm"
+                            disabled={busyAction === `rollback:${d.id}`}
+                            onClick={() => handleRollback(d.id)}
+                          >
+                            <RotateCcw size={11} />
+                            <span>Rollback</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    {(d.commit_message || d.commit_sha) && (
+                      <div className="text-xs text-[var(--nf-muted)] flex flex-wrap gap-2">
+                        {d.commit_sha && (
+                          <span className="font-mono text-[var(--nf-accent)]">{d.commit_sha.slice(0, 7)}</span>
+                        )}
+                        {d.commit_message && <span className="text-[var(--nf-soft)]">{d.commit_message}</span>}
+                        {d.commit_author && <span>by {d.commit_author}</span>}
+                      </div>
+                    )}
+                    <div className="text-[11px] text-[var(--nf-faint)] tabular-nums">
+                      Started {d.started_at} — Finished {d.finished_at}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Frame>
+        </div>
       )}
 
       {/* TAB 2: Runtime Container Logs */}
@@ -694,11 +812,16 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
                 className="nf-input w-full sm:w-56 font-mono text-xs"
               />
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => setRuntimePaused((p) => !p)}>
                 {runtimePaused ? <Play size={12} /> : <Pause size={12} />}
                 <span>{runtimePaused ? "Resume" : "Pause"}</span>
               </Button>
+              <CopyChip
+                value={runtimeLogs.join("\n")}
+                label="Copy Logs"
+                disabled={runtimeLogs.length === 0}
+              />
               <Button
                 size="sm"
                 onClick={() => {
@@ -715,7 +838,7 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
             </div>
           </div>
 
-          <div className="border border-[var(--nf-line)] bg-[#080808] p-3 font-mono text-xs h-[400px] overflow-y-auto space-y-0.5">
+          <div className="rounded-lg border border-[var(--nf-line)] bg-[#16161b] p-3 font-mono text-xs h-[400px] overflow-y-auto space-y-0.5">
             {runtimeLogs
               .filter(
                 (l) => !runtimeFilter.trim() || l.toLowerCase().includes(runtimeFilter.toLowerCase())
@@ -963,6 +1086,19 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
                       onChange={(e) => setEditRootDir(e.target.value)}
                       className="nf-input w-full font-mono"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
+                      Build Engine
+                    </label>
+                    <select
+                      value={editBuildMode}
+                      onChange={(e) => setEditBuildMode(e.target.value)}
+                      className="w-full"
+                    >
+                      <option value="local_buildkit">Fast Local BuildKit (Default)</option>
+                      <option value="github_actions">GitHub Actions CI (GHCR)</option>
+                    </select>
                   </div>
                 </>
               )}

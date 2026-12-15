@@ -10,12 +10,13 @@ User=amir
 Group=docker
 WorkingDirectory=/srv/dockdeck
 EnvironmentFile=/srv/dockdeck/.env
+Environment=DOCKER_CONFIG=/srv/apps/.docker
 ExecStart=/usr/local/bin/dockdeck
 Restart=always
 RestartSec=3
 
-# Hardening compatible with Docker socket & /srv/apps management
-NoNewPrivileges=true
+# Hardening compatible with Docker socket, /srv/apps & allowlisted /usr/local/sbin/dockdeck-sysctl-helper
+NoNewPrivileges=false
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=/srv/dockdeck /srv/apps /var/run/docker.sock

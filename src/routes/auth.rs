@@ -257,7 +257,7 @@ pub async fn require_auth(
         || path.starts_with("/api/deployments/")
         || path.starts_with("/api/containers/");
 
-    if !is_protected || path.starts_with("/api/v1/auth/") {
+    if !is_protected || path.starts_with("/api/v1/auth/") || path == "/api/v1/health" {
         return next.run(req).await;
     }
 

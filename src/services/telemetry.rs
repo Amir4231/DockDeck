@@ -450,18 +450,53 @@ fn format_uptime(secs: u64) -> String {
     }
 }
 
-/// Reads ThinkPad BAT0 charge level from Linux sysfs; gracefully returns None if absent.
-fn read_thinkpad_battery() -> (Option<u8>, Option<String>) {
-    let cap_path = "/sys/class/power_supply/BAT0/capacity";
-    let status_path = "/sys/class/power_supply/BAT0/status";
+/// Discovers the primary Linux battery sysfs directory (preferring BAT0, then any BAT*/BATT/CMB*).
+pub fn discover_battery_dir() -> Option<std::path::PathBuf> {
+    let base = std::path::Path::new("/sys/class/power_supply");
+    let entries = fs::read_dir(base).ok()?;
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let kind = fs::read_to_string(path.join("type")).ok();
+        if kind
+            .as_deref()
+            .map(|s| s.trim().eq_ignore_ascii_case("Battery"))
+            .unwrap_or(false)
+            && path.join("capacity").is_file()
+        {
+            candidates.push(path);
+        }
+    }
+    candidates.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let prio = if name == "BAT0" {
+            0
+        } else if name.starts_with("BAT") {
+            1
+        } else {
+            2
+        };
+        (prio, name)
+    });
+    candidates.into_iter().next()
+}
 
-    let cap = fs::read_to_string(cap_path)
+/// Reads primary laptop battery charge level from Linux sysfs; gracefully returns None if absent.
+fn read_thinkpad_battery() -> (Option<u8>, Option<String>) {
+    let Some(dir) = discover_battery_dir() else {
+        return (None, None);
+    };
+
+    let cap = fs::read_to_string(dir.join("capacity"))
         .ok()
         .and_then(|s| s.trim().parse::<u8>().ok())
         .map(|v| v.min(100));
 
     let status = if cap.is_some() {
-        fs::read_to_string(status_path)
+        fs::read_to_string(dir.join("status"))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())

@@ -6,15 +6,16 @@ pub mod databases;
 pub mod github;
 pub mod projects_api;
 pub mod settings;
+pub mod system;
 pub mod telemetry;
 pub mod terminal;
 
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{DefaultBodyLimit, Path};
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use rust_embed::Embed;
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -33,7 +34,23 @@ struct WebAssets;
 struct FallbackStaticAssets;
 
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
+    let upload_routes = Router::new()
+        .route(
+            "/api/v1/projects/drop/inspect",
+            post(projects_api::inspect_drop),
+        )
+        .route(
+            "/api/v1/projects/drop",
+            post(projects_api::create_drop_project),
+        )
+        .route(
+            "/api/v1/projects/{slug}/deploy/upload",
+            post(projects_api::upload_redeploy),
+        )
+        .layer(DefaultBodyLimit::max(150 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(150 * 1024 * 1024));
+
+    let standard_routes = Router::new()
         // Auth & Session
         .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/auth/login", post(auth::login))
@@ -67,6 +84,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{slug}/deploy",
             post(projects_api::deploy_project),
+        )
+        .route(
+            "/api/v1/projects/{slug}/deployments/cancel",
+            post(projects_api::cancel_deployment),
         )
         .route(
             "/api/v1/projects/{slug}/deployments/{id}/rollback",
@@ -142,7 +163,62 @@ pub fn build_router(state: AppState) -> Router {
             get(containers::logs_stream),
         )
         // Telemetry, Activity & Settings
+        .route("/api/v1/health", get(system::health))
         .route("/api/v1/telemetry", get(telemetry::get_telemetry))
+        // System Control
+        .route("/api/v1/system/overview", get(system::get_overview))
+        .route("/api/v1/system/update/status", get(system::get_update_status))
+        .route("/api/v1/system/update/apply", post(system::apply_self_update))
+        .route(
+            "/api/v1/system/update/snapshots",
+            post(system::create_backup_snapshot),
+        )
+        .route(
+            "/api/v1/system/update/snapshots/{id}",
+            delete(system::delete_backup_snapshot),
+        )
+        .route(
+            "/api/v1/system/update/rollback",
+            post(system::rollback_snapshot),
+        )
+        .route(
+            "/api/v1/system/battery/thresholds",
+            post(system::set_battery_thresholds),
+        )
+        .route("/api/v1/system/lid-policy", post(system::set_lid_policy))
+        .route("/api/v1/system/backlight", post(system::set_backlight))
+        .route(
+            "/api/v1/system/power-profile",
+            post(system::set_power_profile),
+        )
+        .route("/api/v1/system/cpu", post(system::set_cpu_tuning))
+        .route("/api/v1/system/fan", post(system::set_fan_level))
+        .route("/api/v1/system/radio", post(system::toggle_radio))
+        .route("/api/v1/system/automation", put(system::save_automation))
+        .route("/api/v1/system/services", get(system::list_services))
+        .route(
+            "/api/v1/system/services/{unit}/{action}",
+            post(system::control_service),
+        )
+        .route("/api/v1/system/journal", get(system::get_journal))
+        .route("/api/v1/system/processes", get(system::list_processes))
+        .route(
+            "/api/v1/system/processes/{pid}/signal",
+            post(system::signal_process),
+        )
+        .route(
+            "/api/v1/system/maintenance/docker-prune",
+            post(system::docker_prune),
+        )
+        .route(
+            "/api/v1/system/maintenance/journal-vacuum",
+            post(system::journal_vacuum),
+        )
+        .route(
+            "/api/v1/system/maintenance/drop-caches",
+            post(system::drop_caches),
+        )
+        .route("/api/v1/system/power", post(system::host_power))
         .route("/api/v1/activity", get(activity::list_activity))
         .route(
             "/api/v1/settings",
@@ -169,11 +245,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/favicon.svg", get(serve_favicon))
         .route("/favicon.ico", get(serve_favicon))
         .fallback(get(serve_spa_fallback))
+        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));
+
+    Router::new()
+        .merge(standard_routes)
+        .merge(upload_routes)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
         ))
-        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -5,12 +5,13 @@ pub const PROJECT_SELECT_COLS: &str = "\
     id, name, slug, repo_url, image_ref, compose_mode, custom_compose_yaml, \
     memory_limit_mb, cpu_limit, auto_deploy, auto_deploy_interval_secs, last_image_digest, \
     github_owner, github_repo, github_branch, root_dir, framework, workflow_path, \
-    last_workflow_run_id, github_auto_wired, \
+    last_workflow_run_id, github_auto_wired, build_mode, github_webhook_id, \
     webhook_secret_hash, webhook_token_encrypted, created_at, updated_at";
 
 pub const DEPLOYMENT_SELECT_COLS: &str = "\
     id, project_id, image_tag, trigger_source, status, logs, started_at, finished_at, \
-    commit_sha, commit_message, commit_author, github_run_id, github_run_url, stage";
+    commit_sha, commit_message, commit_author, github_run_id, github_run_url, stage, \
+    build_mode, duration_ms";
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct Project {
@@ -34,6 +35,8 @@ pub struct Project {
     pub workflow_path: String,
     pub last_workflow_run_id: i64,
     pub github_auto_wired: i64,
+    pub build_mode: String,
+    pub github_webhook_id: Option<i64>,
     #[serde(skip_serializing)]
     pub webhook_secret_hash: String,
     #[serde(skip_serializing)]
@@ -85,6 +88,8 @@ pub struct Deployment {
     pub github_run_id: Option<i64>,
     pub github_run_url: String,
     pub stage: String,
+    pub build_mode: String,
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -233,6 +238,8 @@ pub struct ProjectCardView {
     pub last_commit_sha: String,
     pub last_commit_message: String,
     pub is_deploying: bool,
+    pub build_mode: String,
+    pub build_mode_label: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,6 +269,9 @@ pub struct DeploymentView {
     pub started_at: String,
     pub finished_at: String,
     pub logs: String,
+    pub build_mode: String,
+    pub duration_ms: Option<i64>,
+    pub duration_label: String,
 }
 
 /// Centralized human-readable formatting helpers (never expose raw DB enums in UI).
@@ -273,12 +283,42 @@ pub fn format_compose_mode(mode: &str) -> &'static str {
     }
 }
 
+pub fn format_build_mode(mode: &str) -> &'static str {
+    match mode {
+        "local_buildkit" => "Local BuildKit",
+        "github_actions" => "GitHub Actions",
+        "upload" => "Drag & Drop",
+        "prebuilt_image" => "Docker Image",
+        _ => "Local BuildKit",
+    }
+}
+
+pub fn format_duration_ms(ms: Option<i64>) -> String {
+    let Some(v) = ms else {
+        return String::new();
+    };
+    if v <= 0 {
+        return String::new();
+    }
+    if v < 1000 {
+        return format!("{}ms", v);
+    }
+    let total_secs = v as f64 / 1000.0;
+    if total_secs < 60.0 {
+        return format!("{:.1}s", total_secs);
+    }
+    let mins = (total_secs / 60.0).floor() as i64;
+    let rem_secs = (total_secs % 60.0).round() as i64;
+    format!("{}m {}s", mins, rem_secs)
+}
+
 pub fn format_deploy_status(status: &str) -> (&'static str, &'static str) {
     match status {
         "success" => ("Succeeded", "ledger-tag-emerald"),
         "running" => ("Deploying", "ledger-tag-amber"),
         "queued" => ("Queued", "ledger-tag-amber"),
         "failed" => ("Failed", "ledger-tag-crimson"),
+        "cancelled" => ("Cancelled", "ledger-tag-slate"),
         _ => ("Never deployed", "ledger-tag-slate"),
     }
 }
@@ -287,8 +327,11 @@ pub fn format_trigger_source(source: &str) -> &'static str {
     match source {
         "import" => "Initial Import",
         "github_push" => "GitHub Push",
+        "github_webhook" => "GitHub Push",
+        "git_poll" => "Auto Sync",
+        "drag_drop" => "Drag & Drop",
         "rollback" => "Rollback",
-        "webhook" => "GitHub Webhook",
+        "webhook" => "Webhook",
         "auto_poll" => "Auto-Deploy (Image Poll)",
         "manual" => "Manual Deploy",
         _ => "Manual Deploy",

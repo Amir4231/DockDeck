@@ -2,24 +2,28 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
-  Check,
   ExternalLink,
   GitBranch,
   KeyRound,
+  Layers,
   Lock,
   Plus,
-  Rocket,
   Search,
-  Sparkles,
   Trash2,
+  UploadCloud,
 } from "lucide-react";
 import {
   apiFetch,
+  apiUpload,
+  DropInspection,
   GitHubRepo,
   GitHubStatus,
   RepoInspection,
   SettingsResponse,
 } from "../lib/api";
+import { PackedDrop } from "../lib/tarPacker";
+import { DropDeployZone } from "../components/DropDeployZone";
+import { sanitizeSlugFromName } from "../lib/slug";
 import {
   Button,
   Frame,
@@ -83,8 +87,14 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
   const [searchParams] = useSearchParams();
   const { pushToast } = useToast();
 
-  const [mode, setMode] = useState<"github" | "docker">("github");
+  const [mode, setMode] = useState<"github" | "drop" | "docker">("github");
+  const [buildEngine, setBuildEngine] = useState<"local_buildkit" | "github_actions">("local_buildkit");
   const [baseDomain, setBaseDomain] = useState("amirdevs.org");
+
+  // Drag & Drop State
+  const [packedDrop, setPackedDrop] = useState<PackedDrop | null>(null);
+  const [dropInspecting, setDropInspecting] = useState(false);
+  const [dropInspection, setDropInspection] = useState<DropInspection | null>(null);
 
   // GitHub Connection + Repo Picker
   const [ghStatus, setGhStatus] = useState<GitHubStatus | null>(null);
@@ -260,10 +270,74 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
     setBulkEnvOpen(false);
   };
 
+  const handleDropPacked = async (packed: PackedDrop) => {
+    setPackedDrop(packed);
+    setDropInspecting(true);
+    try {
+      const insp = await apiUpload<DropInspection>("/api/v1/projects/drop/inspect", packed.blob);
+      setDropInspection(insp);
+      const nextSlug = sanitizeSlugFromName(packed.rootName || "dropped-app");
+      if (!name.trim()) setName(packed.rootName || "Dropped App");
+      if (!slug.trim()) setSlug(nextSlug);
+      setFramework(insp.framework);
+      setRoutes([
+        {
+          subdomain: slug.trim() || nextSlug,
+          container_service: "app",
+          internal_port: insp.detected_port,
+        },
+      ]);
+      if (insp.env_example_keys.length > 0 && envVars.length === 0) {
+        setEnvVars(
+          insp.env_example_keys.map((k) => ({
+            key: k,
+            value: "",
+            is_build_arg: k.startsWith("VITE_") || k.startsWith("NEXT_PUBLIC_"),
+          }))
+        );
+      }
+      pushToast(`Inspected ${insp.framework_label} (${insp.package_manager}, ${insp.file_count} files)`);
+    } catch (e: unknown) {
+      pushToast(e instanceof Error ? e.message : "Failed to inspect dropped bundle", "error");
+    } finally {
+      setDropInspecting(false);
+    }
+  };
+
   const handleDeploy = async () => {
     setSubmitting(true);
     try {
       const cleanedEnv = envVars.filter((e) => e.key.trim() !== "");
+
+      if (mode === "drop") {
+        if (!packedDrop) {
+          throw new Error("Drop a project folder or archive first");
+        }
+        const firstRoute = routes[0] ?? { subdomain: slug.trim(), internal_port: 3000 };
+        const cleanSub = firstRoute.subdomain.trim().toLowerCase();
+        const meta = {
+          name: name.trim(),
+          slug: slug.trim().toLowerCase(),
+          subdomain: cleanSub === "@" ? "" : cleanSub,
+          internal_port: Number(firstRoute.internal_port) || 3000,
+          framework,
+          root_dir: rootDir,
+          memory_limit_mb: memLimitMb.trim() ? Number(memLimitMb) : null,
+          cpu_limit: cpuLimit.trim(),
+          env_vars: cleanedEnv,
+          label: packedDrop.filename,
+        };
+        const res = await apiUpload<{ slug: string; deployment_id: number }>(
+          "/api/v1/projects/drop",
+          packedDrop.blob,
+          { "X-DockDeck-Meta": encodeURIComponent(JSON.stringify(meta)) }
+        );
+        onProjectCreated();
+        pushToast("Drop uploaded & BuildKit started!");
+        navigate(`/projects/${res.slug}?deploy_id=${res.deployment_id}`);
+        return;
+      }
+
       const payload = {
         name: name.trim(),
         slug: slug.trim().toLowerCase(),
@@ -272,7 +346,7 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
         github_branch: branch,
         root_dir: rootDir,
         framework,
-        image_ref: imageRef.trim(),
+        image_ref: mode === "github" && buildEngine === "local_buildkit" ? "" : imageRef.trim(),
         compose_mode: composeMode,
         custom_compose_yaml: customComposeYaml,
         memory_limit_mb: memLimitMb.trim() ? Number(memLimitMb) : null,
@@ -289,8 +363,10 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
         }),
         env_vars: cleanedEnv,
         deploy_now: true,
-        wire_github: mode === "github" ? wireGithub : false,
-        auto_dockerfile: mode === "github" ? autoDockerfile : false,
+        build_mode: mode === "github" ? buildEngine : "prebuilt_image",
+        wire_github: mode === "github" && buildEngine === "github_actions" ? wireGithub : false,
+        auto_dockerfile: mode === "github" && buildEngine === "github_actions" ? autoDockerfile : false,
+        register_webhook: mode === "github" ? autoDeploy : false,
       };
 
       const res = await apiFetch<{ slug: string; deployment_id: number | null }>(
@@ -327,23 +403,31 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
     slug.trim().length > 0 &&
     routes.length > 0 &&
     routes.every((r) => r.internal_port > 0) &&
-    (mode === "github" ? Boolean(selectedRepo) : imageRef.trim().length > 0 || composeMode === "custom_compose");
+    (mode === "github"
+      ? Boolean(selectedRepo)
+      : mode === "drop"
+        ? Boolean(packedDrop) && !dropInspecting
+        : imageRef.trim().length > 0 || composeMode === "custom_compose");
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="text-xs font-mono text-[var(--nf-muted)]">
-          Source Mode · Auto-wires <span className="text-[var(--nf-ink)]">.github/workflows/dockdeck.yml</span> & Traefik
+        <div className="text-xs text-[var(--nf-muted)]">
+          Deploy Engine:{" "}
+          <span className="font-medium text-[var(--dd-teal)]">Local BuildKit Cache</span>,{" "}
+          <span className="font-medium text-[var(--dd-accent)]">Drag & Drop</span>, or{" "}
+          <span className="font-medium text-[var(--nf-ink)]">GitHub Actions</span>
         </div>
         <SlidingTabs
           tabs={[
-            { id: "github", label: "Import Git Repository" },
-            { id: "docker", label: "Docker Image / Presets" },
+            { id: "github", label: "GitHub Repo" },
+            { id: "drop", label: "Drag & Drop" },
+            { id: "docker", label: "Docker Image" },
           ]}
           active={mode}
           onChange={(next) => {
             setMode(next);
-            if (next === "docker") {
+            if (next !== "github") {
               setSelectedRepo(null);
               setInspection(null);
             }
@@ -509,16 +593,42 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
         </Frame>
       )}
 
-      {/* MODE B: Quick Presets Bar */}
+      {/* MODE B: Drag & Drop Source Zone */}
+      {mode === "drop" && (
+        <Frame stageFrame className="p-4 sm:p-5 space-y-4">
+          <DropDeployZone
+            onPacked={handleDropPacked}
+            onError={(msg) => pushToast(msg, "error")}
+            busy={dropInspecting}
+          />
+          {dropInspection && (
+            <div className="surface-well p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <LedgerTag variant="cyan">{dropInspection.framework_label}</LedgerTag>
+                <LedgerTag variant="teal">{dropInspection.package_manager}</LedgerTag>
+                <LedgerTag variant={dropInspection.has_dockerfile ? "emerald" : "amber"}>
+                  {dropInspection.has_dockerfile ? "Custom Dockerfile" : "BuildKit Auto-Recipe"}
+                </LedgerTag>
+              </div>
+              <span className="text-xs text-[var(--dd-muted)] tabular-nums">
+                {dropInspection.file_count} files on port{" "}
+                <span className="font-mono text-[var(--dd-ink)]">{dropInspection.detected_port}</span>
+              </span>
+            </div>
+          )}
+        </Frame>
+      )}
+
+      {/* MODE C: Quick Presets Bar */}
       {mode === "docker" && (
         <Frame className="p-4 space-y-3">
-          <div className="text-xs font-mono uppercase tracking-wider text-[var(--nf-muted)]">
-            1-Click Self-Hosted Templates
+          <div className="text-xs font-semibold text-[var(--nf-muted)]">
+            One-click self-hosted templates
           </div>
           <div className="flex flex-wrap gap-2">
             {Object.entries(PRESETS).map(([k, p]) => (
               <Button key={k} size="sm" onClick={() => applyPreset(k)}>
-                <Sparkles size={12} className="text-[var(--nf-accent)]" />
+                <Layers size={12} className="text-[var(--nf-accent)]" />
                 <span>{p.name}</span>
               </Button>
             ))}
@@ -527,11 +637,11 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
       )}
 
       {/* Configure & Deploy Panel */}
-      {(mode === "docker" || selectedRepo) && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+      {(mode === "docker" || (mode === "drop" && packedDrop) || selectedRepo) && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
           <div className="lg:col-span-7 space-y-5">
             {selectedRepo && inspection && (
-              <Frame className="p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <Frame stageFrame className="p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono text-sm font-semibold text-[var(--nf-ink)]">
@@ -542,9 +652,10 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
                       {inspection.has_dockerfile ? "Dockerfile detected" : "Auto-Dockerfile ready"}
                     </LedgerTag>
                   </div>
-                  <div className="font-mono text-[11px] text-[var(--nf-muted)]">
-                    Detected port: {inspection.detected_port} · .env.example keys:{" "}
-                    {inspection.env_example_keys.length}
+                  <div className="text-xs text-[var(--nf-muted)] tabular-nums">
+                    Detected port{" "}
+                    <span className="font-mono text-[var(--nf-ink)]">{inspection.detected_port}</span>,{" "}
+                    {inspection.env_example_keys.length} example env keys
                   </div>
                 </div>
                 <Button
@@ -593,40 +704,113 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
               </div>
 
               {mode === "github" && selectedRepo ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
-                      Branch
-                    </label>
-                    <select
-                      value={branch}
-                      onChange={(e) => {
-                        const b = e.target.value;
-                        setBranch(b);
-                        inspectRepository(selectedRepo, b, rootDir);
-                      }}
-                      className="w-full"
-                    >
-                      {branches.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
+                        Branch
+                      </label>
+                      <select
+                        value={branch}
+                        onChange={(e) => {
+                          const b = e.target.value;
+                          setBranch(b);
+                          inspectRepository(selectedRepo, b, rootDir);
+                        }}
+                        className="w-full"
+                      >
+                        {branches.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
+                        Root Directory
+                      </label>
+                      <input
+                        type="text"
+                        value={rootDir}
+                        onChange={(e) => setRootDir(e.target.value)}
+                        onBlur={() => inspectRepository(selectedRepo, branch, rootDir)}
+                        placeholder="./ (repo root)"
+                        className="nf-input w-full font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
+                        Framework Preset
+                      </label>
+                      <select
+                        value={framework}
+                        onChange={(e) => setFramework(e.target.value)}
+                        className="w-full"
+                      >
+                        <option value="nextjs">Next.js</option>
+                        <option value="vite">Vite SPA</option>
+                        <option value="node">Node.js</option>
+                        <option value="rust">Rust</option>
+                        <option value="laravel">Laravel / PHP</option>
+                        <option value="python">Python</option>
+                        <option value="go">Go</option>
+                        <option value="static">Static HTML</option>
+                        <option value="docker">Dockerfile</option>
+                      </select>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
-                      Root Directory
+
+                  {/* Build Engine Selector */}
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-[var(--nf-soft)]">
+                      Build Engine
                     </label>
-                    <input
-                      type="text"
-                      value={rootDir}
-                      onChange={(e) => setRootDir(e.target.value)}
-                      onBlur={() => inspectRepository(selectedRepo, branch, rootDir)}
-                      placeholder="./ (repo root)"
-                      className="nf-input w-full font-mono"
-                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setBuildEngine("local_buildkit")}
+                        className={`text-left rounded-lg border p-3 transition-colors cursor-pointer ${
+                          buildEngine === "local_buildkit"
+                            ? "border-[var(--dd-teal)] bg-[var(--dd-teal)]/10"
+                            : "border-[var(--dd-border)] bg-[var(--dd-surface-hover)] hover:border-[var(--dd-border-strong)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[var(--dd-ink)]">
+                            Fast Local BuildKit
+                          </span>
+                          <LedgerTag variant="teal">Default (~10s)</LedgerTag>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[var(--dd-muted)] leading-relaxed">
+                          Builds directly on host with persistent cache mounts. Zero repo commits, zero GHCR push/pull lag.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBuildEngine("github_actions")}
+                        className={`text-left rounded-lg border p-3 transition-colors cursor-pointer ${
+                          buildEngine === "github_actions"
+                            ? "border-[var(--dd-accent)] bg-[var(--dd-accent)]/10"
+                            : "border-[var(--dd-border)] bg-[var(--dd-surface-hover)] hover:border-[var(--dd-border-strong)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[var(--dd-ink)]">
+                            GitHub Actions CI
+                          </span>
+                          <LedgerTag variant="slate">Remote Runner</LedgerTag>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[var(--dd-muted)] leading-relaxed">
+                          Offloads build to GitHub runners & GHCR. Best when host RAM is constrained.
+                        </p>
+                      </button>
+                    </div>
                   </div>
+                </div>
+              ) : mode === "drop" ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
                       Framework Preset
@@ -646,6 +830,18 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
                       <option value="static">Static HTML</option>
                       <option value="docker">Dockerfile</option>
                     </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--nf-soft)] mb-1.5">
+                      Subdirectory (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={rootDir}
+                      onChange={(e) => setRootDir(e.target.value)}
+                      placeholder="./ (bundle root)"
+                      className="nf-input w-full font-mono"
+                    />
                   </div>
                 </div>
               ) : (
@@ -723,65 +919,69 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
               </div>
 
               {/* Automation toggles */}
-              <div className="pt-3 border-t border-[var(--nf-line)] space-y-2.5">
-                <label className="flex items-start gap-2.5 cursor-pointer text-xs">
-                  <input
-                    type="checkbox"
-                    checked={autoDeploy}
-                    onChange={(e) => setAutoDeploy(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <span className="font-semibold text-[var(--nf-ink)] block">
-                      Auto-Deploy on Git Push
-                    </span>
-                    <span className="text-[var(--nf-muted)]">
-                      {mode === "github"
-                        ? "Watch GitHub Actions runs on this branch and redeploy every push automatically."
-                        : "Poll container registry manifest every 60s for new image digests."}
-                    </span>
-                  </span>
-                </label>
-
-                {mode === "github" && (
-                  <>
-                    <label className="flex items-start gap-2.5 cursor-pointer text-xs">
-                      <input
-                        type="checkbox"
-                        checked={wireGithub}
-                        onChange={(e) => setWireGithub(e.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <span className="font-semibold text-[var(--nf-ink)] block">
-                          Auto-wire .github/workflows/dockdeck.yml
-                        </span>
-                        <span className="text-[var(--nf-muted)]">
-                          Commits the build & push workflow and syncs Build Args to GitHub Actions.
-                        </span>
+              {mode !== "drop" && (
+                <div className="pt-3 border-t border-[var(--nf-line)] space-y-2.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={autoDeploy}
+                      onChange={(e) => setAutoDeploy(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span className="font-semibold text-[var(--nf-ink)] block">
+                        Auto-Deploy on Git Push
                       </span>
-                    </label>
-                    {!inspection?.has_dockerfile && (
+                      <span className="text-[var(--nf-muted)]">
+                        {mode === "github"
+                          ? buildEngine === "local_buildkit"
+                            ? "Registers GitHub webhook (with 10s ETag fallback) and builds immediately on push."
+                            : "Watch GitHub Actions runs on this branch and redeploy every push automatically."
+                          : "Poll container registry manifest every 60s for new image digests."}
+                      </span>
+                    </span>
+                  </label>
+
+                  {mode === "github" && buildEngine === "github_actions" && (
+                    <>
                       <label className="flex items-start gap-2.5 cursor-pointer text-xs">
                         <input
                           type="checkbox"
-                          checked={autoDockerfile}
-                          onChange={(e) => setAutoDockerfile(e.target.checked)}
+                          checked={wireGithub}
+                          onChange={(e) => setWireGithub(e.target.checked)}
                           className="mt-0.5"
                         />
                         <span>
                           <span className="font-semibold text-[var(--nf-ink)] block">
-                            Generate optimized {inspection?.framework_label ?? ""} Dockerfile
+                            Auto-wire .github/workflows/dockdeck.yml
                           </span>
                           <span className="text-[var(--nf-muted)]">
-                            No Dockerfile found in this directory—DockDeck will commit one for you.
+                            Commits the build & push workflow and syncs Build Args to GitHub Actions.
                           </span>
                         </span>
                       </label>
-                    )}
-                  </>
-                )}
-              </div>
+                      {!inspection?.has_dockerfile && (
+                        <label className="flex items-start gap-2.5 cursor-pointer text-xs">
+                          <input
+                            type="checkbox"
+                            checked={autoDockerfile}
+                            onChange={(e) => setAutoDockerfile(e.target.checked)}
+                            className="mt-0.5"
+                          />
+                          <span>
+                            <span className="font-semibold text-[var(--nf-ink)] block">
+                              Generate optimized {inspection?.framework_label ?? ""} Dockerfile
+                            </span>
+                            <span className="text-[var(--nf-muted)]">
+                              No Dockerfile found in this directory—DockDeck will commit one for you.
+                            </span>
+                          </span>
+                        </label>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </Frame>
 
             {/* Inline Environment Variables */}
@@ -825,7 +1025,6 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
                       Cancel
                     </Button>
                     <Button variant="primary" size="sm" onClick={handleParseBulkEnv}>
-                      <Check size={12} />
                       <span>Import Keys</span>
                     </Button>
                   </div>
@@ -889,8 +1088,8 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
             </Frame>
           </div>
 
-          {/* Right Column: Subdomain Routes + Deploy Trigger */}
-          <div className="lg:col-span-5 space-y-5">
+          {/* Right Column: Sticky Subdomain Routes + Deploy Trigger */}
+          <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-20">
             <Frame className="p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -984,13 +1183,23 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
                   onClick={handleDeploy}
                   className="w-full py-2.5"
                 >
-                  <Rocket size={15} />
-                  <span>{submitting ? "Launching Deployment..." : "Deploy Project"}</span>
+                  <UploadCloud size={15} />
+                  <span>
+                    {submitting
+                      ? "Launching Deployment..."
+                      : mode === "drop"
+                        ? "Deploy Drop Now"
+                        : "Deploy Project"}
+                  </span>
                 </Button>
                 <p className="text-[11px] text-[var(--nf-faint)] text-center">
-                  {mode === "github"
-                    ? "Commits workflow if needed, watches GitHub Actions, pulls GHCR image & starts container."
-                    : "Pulls image, writes encrypted .env (0600), and starts Traefik container."}
+                  {mode === "drop"
+                    ? "Uploads compressed bundle, builds with cached BuildKit & swaps traffic zero-downtime."
+                    : mode === "github"
+                      ? buildEngine === "local_buildkit"
+                        ? "Fetches GitHub tarball, builds on-host with BuildKit cache & swaps zero-downtime."
+                        : "Commits workflow if needed, watches GitHub Actions, pulls GHCR image & swaps container."
+                      : "Pulls image, writes encrypted .env (0600), and starts Traefik container."}
                 </p>
               </div>
             </Frame>

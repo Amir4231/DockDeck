@@ -20,6 +20,26 @@ use crate::state::AppState;
 pub struct WebhookPayload {
     #[serde(default)]
     pub image_tag: String,
+    #[serde(default, rename = "ref")]
+    pub git_ref: String,
+    #[serde(default)]
+    pub after: String,
+    #[serde(default)]
+    pub head_commit: Option<GitHubPushCommit>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct GitHubPushCommit {
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub author: Option<GitHubPushAuthor>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct GitHubPushAuthor {
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,12 +104,95 @@ pub async fn webhook_deploy(
         ));
     }
 
+    let gh_event = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    if gh_event.as_deref() == Some("ping") {
+        return Ok(Json(WebhookResponse {
+            status: "pong",
+            slug,
+            deployment_id: 0,
+            image_tag: String::new(),
+        }));
+    }
+
     let payload: WebhookPayload = if body.is_empty() {
         WebhookPayload::default()
     } else {
         serde_json::from_slice(&body)
             .map_err(|_| AppError::Validation("Invalid JSON webhook payload".into()))?
     };
+
+    if gh_event.as_deref() == Some("push") {
+        let target_branch = if project.github_branch.trim().is_empty() {
+            "main"
+        } else {
+            project.github_branch.trim()
+        };
+        let expected_ref = format!("refs/heads/{}", target_branch);
+        if !payload.git_ref.is_empty() && payload.git_ref != expected_ref {
+            return Ok(Json(WebhookResponse {
+                status: "ignored",
+                slug,
+                deployment_id: 0,
+                image_tag: String::new(),
+            }));
+        }
+
+        if project.build_mode == "local_buildkit" && !project.github_owner.trim().is_empty() {
+            let sha = payload.after.trim().to_string();
+            let msg = payload
+                .head_commit
+                .as_ref()
+                .map(|c| c.message.lines().next().unwrap_or("").to_string())
+                .unwrap_or_default();
+            let author = payload
+                .head_commit
+                .as_ref()
+                .and_then(|c| c.author.as_ref())
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+
+            if !sha.is_empty() {
+                let _ = sqlx::query("UPDATE projects SET last_image_digest = ?1 WHERE id = ?2")
+                    .bind(&sha)
+                    .bind(project.id)
+                    .execute(&state.pool)
+                    .await;
+            }
+
+            let commit_override = if sha.is_empty() {
+                None
+            } else {
+                Some((sha.clone(), msg, author))
+            };
+            let short_tag = if sha.len() >= 7 {
+                format!("sha-{}", &sha[..7])
+            } else {
+                "latest".to_string()
+            };
+            let deployment_id = state
+                .deploy
+                .trigger_local_github_deploy(project, "github_webhook", commit_override)
+                .await?;
+
+            return Ok(Json(WebhookResponse {
+                status: "accepted",
+                slug,
+                deployment_id,
+                image_tag: short_tag,
+            }));
+        }
+
+        return Ok(Json(WebhookResponse {
+            status: "accepted_ci",
+            slug,
+            deployment_id: 0,
+            image_tag: "latest".to_string(),
+        }));
+    }
 
     let image_tag = if payload.image_tag.trim().is_empty() {
         "latest".to_string()
@@ -152,23 +255,12 @@ pub async fn deploy_logs_stream(
     State(state): State<AppState>,
     Path(deployment_id): Path<i64>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    if let Some(rx) = state.deploy.subscribe_logs(deployment_id) {
-        // Also prepend any already-accumulated log lines so late subscribers don't miss earlier steps
-        let existing_logs: Option<(String, String)> =
-            sqlx::query_as("SELECT stage, logs FROM deployments WHERE id = ?1")
-                .bind(deployment_id)
-                .fetch_optional(&state.pool)
-                .await
-                .ok()
-                .flatten();
-
-        let mut initial_events: Vec<Result<Event, Infallible>> = Vec::new();
-        if let Some((stage, logs)) = existing_logs {
-            let stage_json = serde_json::json!({ "stage": stage }).to_string();
-            initial_events.push(Ok(Event::default().event("stage").data(stage_json)));
-            for line in logs.lines() {
-                initial_events.push(Ok(Event::default().event("log").data(line.to_string())));
-            }
+    if let Some((stage, history, rx)) = state.deploy.subscribe_stream(deployment_id) {
+        let mut initial_events: Vec<Result<Event, Infallible>> = Vec::with_capacity(history.len() + 1);
+        let stage_json = serde_json::json!({ "stage": stage }).to_string();
+        initial_events.push(Ok(Event::default().event("stage").data(stage_json)));
+        for line in history {
+            initial_events.push(Ok(Event::default().event("log").data(line)));
         }
 
         let live_stream =

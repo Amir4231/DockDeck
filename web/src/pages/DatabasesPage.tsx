@@ -250,9 +250,11 @@ export function DatabasesPage({ onRefreshShell }: { onRefreshShell: () => void }
                           {db.status_label}
                         </LedgerTag>
                       </div>
-                      <div className="font-mono text-[11px] text-[var(--nf-muted)]">
-                        {db.container_name} · db: {db.db_name} · user: {db.db_user}
-                        {db.host_port ? ` · 127.0.0.1:${db.host_port}` : ""}
+                      <div className="text-xs text-[var(--nf-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
+                        <span className="font-mono">{db.container_name}</span>
+                        <span>db: <span className="font-mono text-[var(--nf-soft)]">{db.db_name}</span></span>
+                        <span>user: <span className="font-mono text-[var(--nf-soft)]">{db.db_user}</span></span>
+                        {db.host_port && <span className="font-mono">127.0.0.1:{db.host_port}</span>}
                       </div>
                     </div>
 
@@ -304,7 +306,7 @@ export function DatabasesPage({ onRefreshShell }: { onRefreshShell: () => void }
                     <div className="nf-well p-3 space-y-2">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-mono text-[10px] uppercase text-[var(--nf-muted)]">
+                          <div className="text-[11px] font-medium text-[var(--nf-muted)]">
                             Internal Docker Network URI (Recommended for DockDeck Apps)
                           </div>
                           <div className="font-mono text-xs text-[var(--nf-ink)] break-all">
@@ -316,7 +318,7 @@ export function DatabasesPage({ onRefreshShell }: { onRefreshShell: () => void }
                       {creds.external_uri && (
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[var(--nf-line)]">
                           <div className="min-w-0">
-                            <div className="font-mono text-[10px] uppercase text-[var(--nf-muted)]">
+                            <div className="text-[11px] font-medium text-[var(--nf-muted)]">
                               Host / Tailscale URI
                             </div>
                             <div className="font-mono text-xs text-[var(--nf-soft)] break-all">

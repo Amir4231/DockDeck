@@ -34,6 +34,12 @@ dotenvy = "0.15"
 chrono = { version = "0.4", features = ["serde"] }
 urlencoding = "2"
 
+# Archive extraction & async cancellation
+flate2 = "1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tokio-util = "0.7"
+
 # Security & crypto
 aes-gcm = "0.10"
 scrypt = "0.11"

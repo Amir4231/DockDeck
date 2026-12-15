@@ -54,6 +54,8 @@ export interface ProjectCardView {
   last_commit_sha: string;
   last_commit_message: string;
   is_deploying: boolean;
+  build_mode: string;
+  build_mode_label: string;
 }
 
 export interface HostContainerInfo {
@@ -170,6 +172,17 @@ export interface RepoInspection {
   env_example_keys: string[];
 }
 
+export interface DropInspection {
+  framework: string;
+  framework_label: string;
+  has_dockerfile: boolean;
+  has_compose_yml: boolean;
+  detected_port: number;
+  env_example_keys: string[];
+  package_manager: string;
+  file_count: number;
+}
+
 export interface ProjectRecord {
   id: number;
   name: string;
@@ -190,6 +203,7 @@ export interface ProjectRecord {
   workflow_path: string;
   last_workflow_run_id: number;
   github_auto_wired: number;
+  build_mode: string;
   created_at: string;
   updated_at: string;
 }
@@ -211,6 +225,9 @@ export interface DeploymentView {
   started_at: string;
   finished_at: string;
   logs: string;
+  build_mode: string;
+  duration_ms: number | null;
+  duration_label: string;
 }
 
 export interface ProjectDetailResponse {
@@ -297,6 +314,235 @@ export interface SettingsResponse {
   network_exists: boolean;
 }
 
+export interface SystemCapabilities {
+  is_linux: boolean;
+  helper_installed: boolean;
+  battery_present: boolean;
+  battery_thresholds: boolean;
+  conservation_mode: boolean;
+  power_profiles: boolean;
+  cpu_governor: boolean;
+  turbo_boost: boolean;
+  fan_control: boolean;
+  backlight: boolean;
+  rfkill: boolean;
+  lid_policy: boolean;
+  systemd: boolean;
+  host_power: boolean;
+}
+
+export interface BatteryDetails {
+  name: string;
+  status: string;
+  percent: number;
+  ac_online: boolean | null;
+  power_watts: number | null;
+  voltage_volts: number | null;
+  energy_now_wh: number | null;
+  energy_full_wh: number | null;
+  energy_design_wh: number | null;
+  health_percent: number | null;
+  cycle_count: number | null;
+  time_remaining_label: string | null;
+  manufacturer: string | null;
+  model_name: string | null;
+  technology: string | null;
+  start_threshold: number | null;
+  end_threshold: number | null;
+  thresholds_supported: boolean;
+  conservation_mode: boolean | null;
+}
+
+export interface BacklightInfo {
+  device: string;
+  percent: number;
+  brightness: number;
+  max_brightness: number;
+}
+
+export interface PowerProfileInfo {
+  active: string | null;
+  available: string[];
+  source: string;
+}
+
+export interface CpuTuningInfo {
+  governor: string | null;
+  available_governors: string[];
+  turbo_enabled: boolean | null;
+  turbo_supported: boolean;
+  min_mhz: number | null;
+  cur_mhz: number | null;
+  max_mhz: number | null;
+}
+
+export interface FanReading {
+  label: string;
+  rpm: number | null;
+  level: string | null;
+  controllable: boolean;
+}
+
+export interface ThermalReading {
+  label: string;
+  temp_c: number;
+}
+
+export interface RadioInfo {
+  kind: "wifi" | "bluetooth" | string;
+  label: string;
+  soft_blocked: boolean;
+  hard_blocked: boolean;
+  active_default_route: boolean;
+}
+
+export interface PowerAutomationConfig {
+  ac_loss_power_saver: boolean;
+  ac_loss_disable_turbo: boolean;
+  ac_restore_balanced: boolean;
+  critical_battery_shutdown: boolean;
+  critical_battery_percent: number;
+}
+
+export interface DockerDiskRow {
+  kind: string;
+  total_count: string;
+  active: string;
+  size: string;
+  reclaimable: string;
+}
+
+export interface DockerDiskSummary {
+  images_size: string;
+  images_reclaimable: string;
+  containers_size: string;
+  containers_reclaimable: string;
+  volumes_size: string;
+  volumes_reclaimable: string;
+  build_cache_size: string;
+  build_cache_reclaimable: string;
+  raw_rows: DockerDiskRow[];
+}
+
+export interface SystemOverview {
+  platform: string;
+  hostname: string;
+  kernel: string;
+  uptime_human: string;
+  helper_installed: boolean;
+  helper_error: string | null;
+  install_command: string;
+  capabilities: SystemCapabilities;
+  battery: BatteryDetails | null;
+  ac_online: boolean | null;
+  lid_policy: string | null;
+  backlight: BacklightInfo | null;
+  power_profile: PowerProfileInfo;
+  cpu_tuning: CpuTuningInfo;
+  fans: FanReading[];
+  thermals: ThermalReading[];
+  radios: RadioInfo[];
+  automation: PowerAutomationConfig;
+  docker_disk: DockerDiskSummary | null;
+}
+
+export interface SystemOverviewResponse {
+  overview: SystemOverview;
+  battery_samples: TelemetrySample[];
+}
+
+export interface SystemActionResponse {
+  ok: boolean;
+  message: string;
+  overview: SystemOverview;
+}
+
+export interface SystemServiceItem {
+  unit: string;
+  display_name: string;
+  description: string;
+  load_state: string;
+  active_state: string;
+  sub_state: string;
+  is_protected: boolean;
+  is_featured: boolean;
+}
+
+export interface HostProcessItem {
+  pid: number;
+  name: string;
+  cpu_percent: number;
+  memory_mb: number;
+  status: string;
+  cmd_preview: string;
+  is_self: boolean;
+}
+
+export interface UpdateReleaseInfo {
+  tag_name: string;
+  version: string;
+  name: string;
+  body: string;
+  html_url: string;
+  published_at: string;
+  binary_url: string | null;
+  checksum_url: string | null;
+  helper_url: string | null;
+  doctor_url: string | null;
+}
+
+export interface UpdateStateFile {
+  status: string;
+  from_version: string;
+  to_version: string;
+  snapshot_id: string;
+  message: string;
+  updated_at: string;
+  failure_tail: string | null;
+}
+
+export interface SnapshotManifest {
+  snapshot_id: string;
+  created_at: string;
+  version: string;
+  reason: string;
+  binary_name: string;
+  binary_size_bytes: number;
+  binary_sha256: string;
+  db_size_bytes: number;
+  db_sha256: string;
+  has_env: boolean;
+  has_db: boolean;
+}
+
+export interface SelfDiagnostics {
+  version: string;
+  platform: string;
+  db_integrity_ok: boolean;
+  db_integrity_message: string;
+  migrations_applied: number;
+  latest_migration: string | null;
+  data_dir: string;
+  backups_count: number;
+  backups_total_mb: number;
+  helper_installed: boolean;
+  doctor_installed: boolean;
+}
+
+export interface UpdateStatusResponse {
+  current_version: string;
+  repo: string;
+  update_available: boolean;
+  latest_release: UpdateReleaseInfo | null;
+  check_error: string | null;
+  checked_at: string;
+  can_self_update: boolean;
+  state: UpdateStateFile;
+  last_log: string;
+  snapshots: SnapshotManifest[];
+  diagnostics: SelfDiagnostics;
+}
+
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "same-origin",
@@ -309,6 +555,36 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data?.error) msg = data.error;
+    } catch {
+      const txt = await res.text().catch(() => "");
+      if (txt) msg = txt;
+    }
+    throw new Error(msg);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export async function apiUpload<T>(
+  url: string,
+  body: Blob,
+  extraHeaders?: Record<string, string>
+): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      ...(extraHeaders ?? {}),
+    },
+    body,
+  });
+
+  if (!res.ok) {
+    let msg = `Upload failed (${res.status})`;
     try {
       const data = (await res.json()) as { error?: string };
       if (data?.error) msg = data.error;

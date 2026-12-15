@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, BarChart3, TrendingUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Columns2, Minus, TrendingUp } from "lucide-react";
 
 export interface SeriesPoint {
   value: number;
@@ -11,15 +11,17 @@ export interface PeriodOption {
   points?: number;
 }
 
-export type MetricAccent = "copper" | "teal" | "emerald" | "amber" | "crimson";
+export type MetricAccent = "vermilion" | "cobalt" | "copper" | "teal" | "emerald" | "amber" | "crimson";
 export type ChartView = "curve" | "bars";
 
 const ACCENT_STYLES: Record<MetricAccent, { stroke: string; text: string; glow: string }> = {
-  copper: { stroke: "#e78a53", text: "var(--dd-accent)", glow: "rgba(231, 138, 83, 0.22)" },
-  teal: { stroke: "#5f8787", text: "var(--dd-teal)", glow: "rgba(95, 135, 135, 0.24)" },
-  emerald: { stroke: "#34d399", text: "var(--dd-emerald)", glow: "rgba(52, 211, 153, 0.20)" },
-  amber: { stroke: "#f59e0b", text: "var(--dd-amber)", glow: "rgba(245, 158, 11, 0.20)" },
-  crimson: { stroke: "#f87171", text: "var(--dd-crimson)", glow: "rgba(248, 113, 113, 0.20)" },
+  vermilion: { stroke: "#f25438", text: "var(--dd-accent)", glow: "rgba(242, 84, 56, 0.16)" },
+  cobalt: { stroke: "#f25438", text: "var(--dd-accent)", glow: "rgba(242, 84, 56, 0.16)" },
+  copper: { stroke: "#f25438", text: "var(--dd-accent)", glow: "rgba(242, 84, 56, 0.16)" },
+  teal: { stroke: "#38bdf8", text: "var(--dd-teal)", glow: "rgba(56, 189, 248, 0.16)" },
+  emerald: { stroke: "#2ec27e", text: "var(--dd-emerald)", glow: "rgba(46, 194, 126, 0.16)" },
+  amber: { stroke: "#eab308", text: "var(--dd-amber)", glow: "rgba(234, 179, 8, 0.16)" },
+  crimson: { stroke: "#fb7185", text: "var(--dd-crimson)", glow: "rgba(251, 113, 133, 0.16)" },
 };
 
 const DEFAULT_PERIODS: PeriodOption[] = [
@@ -69,7 +71,7 @@ export function ProgressMetricCard({
   headline,
   subtitle,
   unit = "%",
-  accent = "copper",
+  accent = "vermilion",
   data,
   fallbackValue = 0,
   deltaLabel = "vs window",
@@ -92,7 +94,6 @@ export function ProgressMetricCard({
   className?: string;
 }) {
   const uid = useId().replace(/:/g, "");
-  const gridId = `dd-grid-${uid}`;
   const gradId = `dd-area-${uid}`;
   const [view, setView] = useState<ChartView>(defaultView);
   const [selectedPeriod, setSelectedPeriod] = useState(
@@ -143,7 +144,7 @@ export function ProgressMetricCard({
   const color = ACCENT_STYLES[accent];
   const trendState: "up" | "down" | "flat" =
     Math.abs(stats.net) < 0.35 ? "flat" : stats.net > 0 ? "up" : "down";
-  const TrendIcon = trendState === "flat" ? ArrowRight : trendState === "up" ? ArrowUp : ArrowDown;
+  const TrendIcon = trendState === "flat" ? Minus : trendState === "up" ? ArrowUp : ArrowDown;
 
   // Chart stage SVG projection (Band 2 only; top 30px is reserved runway for the hover badge)
   const W = 380;
@@ -195,10 +196,10 @@ export function ProgressMetricCard({
         }}
       />
 
-      {/* BAND 1: Normal-flow Header Controls (strictly above chart & hover chip) */}
+      {/* BAND 1: Normal-flow Header Controls */}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 pt-3.5 pb-2">
         <div className="flex items-center gap-2">
-          <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-[var(--dd-soft)]">
+          <h3 className="text-xs font-semibold text-[var(--dd-soft)]">
             {title}
           </h3>
           <div className="inline-flex items-center rounded-md border border-[var(--dd-border)] bg-[var(--dd-well)]/90 p-0.5">
@@ -209,7 +210,7 @@ export function ProgressMetricCard({
               aria-label="Smooth curve view"
               className={`rounded-[4px] p-1 transition-colors cursor-pointer ${
                 view === "curve"
-                  ? "bg-[var(--dd-surface)] text-[var(--dd-ink)] shadow-xs"
+                  ? "bg-[var(--dd-surface)] text-[var(--dd-ink)]"
                   : "text-[var(--dd-muted)] hover:text-[var(--dd-ink)]"
               }`}
             >
@@ -222,18 +223,18 @@ export function ProgressMetricCard({
               aria-label="Bar view"
               className={`rounded-[4px] p-1 transition-colors cursor-pointer ${
                 view === "bars"
-                  ? "bg-[var(--dd-surface)] text-[var(--dd-ink)] shadow-xs"
+                  ? "bg-[var(--dd-surface)] text-[var(--dd-ink)]"
                   : "text-[var(--dd-muted)] hover:text-[var(--dd-ink)]"
               }`}
             >
-              <BarChart3 size={12} />
+              <Columns2 size={12} />
             </button>
           </div>
         </div>
 
         <div className="flex items-center gap-2 text-xs">
           <span
-            className="inline-flex items-center gap-0.5 font-mono text-[11px] font-medium tabular-nums"
+            className="inline-flex items-center gap-0.5 text-[11px] font-medium tabular-nums"
             style={{ color: color.text }}
           >
             <TrendIcon size={12} strokeWidth={2.4} />
@@ -242,7 +243,7 @@ export function ProgressMetricCard({
               {unit}
             </span>
           </span>
-          <div className="inline-flex items-center rounded-md border border-[var(--dd-border)] bg-[var(--dd-well)]/85 p-0.5 font-mono text-[10px]">
+          <div className="inline-flex items-center rounded-md border border-[var(--dd-border)] bg-[var(--dd-well)]/85 p-0.5 text-[11px] tabular-nums">
             {periodOptions.map((opt) => (
               <button
                 key={opt.label}
@@ -250,7 +251,7 @@ export function ProgressMetricCard({
                 onClick={() => setSelectedPeriod(opt.label)}
                 className={`rounded-[4px] px-1.5 py-0.5 transition-colors cursor-pointer ${
                   selectedPeriod === opt.label
-                    ? "bg-[var(--dd-surface)] text-[var(--dd-ink)] font-semibold shadow-xs"
+                    ? "bg-[var(--dd-surface)] text-[var(--dd-ink)] font-semibold"
                     : "text-[var(--dd-muted)] hover:text-[var(--dd-ink)]"
                 }`}
               >
@@ -275,7 +276,7 @@ export function ProgressMetricCard({
           setHoverIdx(idx);
         }}
       >
-        {/* Right-aligned Dot-Matrix + Chart Plot */}
+        {/* Right-aligned Chart Plot */}
         <div className="pointer-events-none absolute inset-y-0 right-0 w-[68%] sm:w-[62%] z-0 select-none">
           <div
             className="absolute inset-0"
@@ -283,22 +284,6 @@ export function ProgressMetricCard({
               background: `linear-gradient(to left, ${color.glow}, transparent 78%)`,
             }}
           />
-          <div
-            className="absolute inset-0 text-[var(--dd-ink)]/[0.14]"
-            style={{
-              WebkitMaskImage: "linear-gradient(to right, transparent, black 55%)",
-              maskImage: "linear-gradient(to right, transparent, black 55%)",
-            }}
-          >
-            <svg className="h-full w-full" aria-hidden="true">
-              <defs>
-                <pattern id={gridId} width="14" height="14" patternUnits="userSpaceOnUse">
-                  <circle cx="1.2" cy="1.2" r="1" fill="currentColor" />
-                </pattern>
-              </defs>
-              <rect width="100%" height="100%" fill={`url(#${gridId})`} />
-            </svg>
-          </div>
 
           <svg
             viewBox={`0 0 ${W} ${H}`}
@@ -399,20 +384,20 @@ export function ProgressMetricCard({
 
         {/* Hover inspect badge lives cleanly in Band 2's reserved top runway */}
         {hoveredPt && (
-          <div className="pointer-events-none absolute top-1.5 right-4 z-20 rounded-[4px] border border-[var(--dd-border-strong)] bg-[var(--dd-surface)]/95 px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--dd-ink)] shadow-sm">
+          <div className="pointer-events-none absolute top-1.5 right-4 z-20 rounded-[4px] border border-[var(--dd-border-strong)] bg-[var(--dd-surface)]/95 px-2 py-0.5 text-[11px] tabular-nums text-[var(--dd-ink)]">
             {hoveredPt.value.toFixed(1)}
             {unit}{" "}
-            <span className="text-[var(--dd-muted)]">· {formatPointLabel(hoveredPt.date)}</span>
+            <span className="text-[var(--dd-muted)]">({formatPointLabel(hoveredPt.date)})</span>
           </div>
         )}
 
         {/* Headline Metric & Subtitle */}
         <div className="pointer-events-none relative z-10 max-w-[65%] sm:max-w-[54%]">
-          <div className="text-3xl sm:text-[42px] font-semibold leading-none tracking-tight tabular-nums text-[var(--dd-ink)]">
+          <div className="text-3xl sm:text-[40px] font-semibold leading-none tracking-tight tabular-nums text-[var(--dd-ink)]">
             {headline}
           </div>
           {subtitle && (
-            <div className="mt-1.5 font-mono text-[11px] text-[var(--dd-muted)] truncate">
+            <div className="mt-1.5 text-xs text-[var(--dd-muted)] truncate">
               {subtitle}
             </div>
           )}
@@ -421,7 +406,7 @@ export function ProgressMetricCard({
 
       {/* BAND 3: Opaque Footer Stats Bar */}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--dd-border)] bg-[var(--dd-well)]/75 px-4 sm:px-5 py-2.5 text-xs">
-        <div className="font-mono text-[11px] tabular-nums">
+        <div className="text-[11px] tabular-nums">
           <span className="font-semibold" style={{ color: color.text }}>
             {netSign}
             {Math.abs(stats.net).toFixed(1)}
@@ -430,7 +415,7 @@ export function ProgressMetricCard({
           <span className="text-[var(--dd-muted)]">{deltaLabel}</span>
         </div>
         {showStats && (
-          <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--dd-muted)]">
+          <div className="flex items-center gap-3 text-[11px] tabular-nums text-[var(--dd-muted)]">
             <span>
               <strong className="font-medium text-[var(--dd-ink)]">
                 {stats.peak.toFixed(0)}
@@ -438,7 +423,6 @@ export function ProgressMetricCard({
               </strong>{" "}
               peak
             </span>
-            <span className="opacity-40">·</span>
             <span>
               <strong className="font-medium text-[var(--dd-ink)]">
                 {stats.low.toFixed(0)}
@@ -446,7 +430,6 @@ export function ProgressMetricCard({
               </strong>{" "}
               low
             </span>
-            <span className="opacity-40">·</span>
             <span>
               <strong className="font-medium text-[var(--dd-ink)]">
                 {stats.avg.toFixed(0)}

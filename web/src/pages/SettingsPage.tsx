@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, GitBranch, KeyRound, Shield, Unlink, Wrench } from "lucide-react";
+import { GitBranch, KeyRound, Lock, Unlink, Wrench } from "lucide-react";
 import { apiFetch, SettingsResponse } from "../lib/api";
 import { Button, CopyChip, Frame, LedgerTag, useToast } from "../components/InkPrimitives";
 
@@ -360,7 +360,6 @@ export function SettingsPage({ onRefreshShell }: { onRefreshShell: () => void })
         <div className="flex flex-wrap justify-between gap-2 pt-2 border-t border-[var(--nf-line)]">
           <Button onClick={handleTestRegistry}>Test Registry Login</Button>
           <Button variant="primary" disabled={saving} onClick={handleSave}>
-            <Check size={14} />
             <span>{saving ? "Saving..." : "Save Settings"}</span>
           </Button>
         </div>
@@ -370,7 +369,7 @@ export function SettingsPage({ onRefreshShell }: { onRefreshShell: () => void })
       <Frame className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-base font-semibold text-[var(--nf-ink)] min-w-0">
-            <Shield size={16} className="text-[var(--nf-accent)] shrink-0" />
+            <Lock size={16} className="text-[var(--nf-accent)] shrink-0" />
             <span>Panel Access Lock (Opt-in Authentication)</span>
           </div>
           <LedgerTag variant={authEnabled ? "emerald" : "slate"} dot>

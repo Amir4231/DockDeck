@@ -15,13 +15,14 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  Rocket,
   Search,
   Settings,
+  Sliders,
   Sun,
+  UploadCloud,
   X,
 } from "lucide-react";
-import { AuthMe, HostTelemetry, ProjectCardView } from "../lib/api";
+import { AuthMe, HostTelemetry, ProjectCardView, UpdateStatusResponse, apiFetch } from "../lib/api";
 import { LedgerTag } from "./InkPrimitives";
 
 interface NavItem {
@@ -29,7 +30,7 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   end?: boolean;
-  badge?: number;
+  badge?: number | string;
 }
 
 interface NavGroup {
@@ -112,10 +113,10 @@ function SlidingSidebarNav({
         collapsed ? "px-2" : "px-3"
       }`}
     >
-      {/* Gliding Active Indicator Bar (KVDigitalID SlidingSidebarNav + Darkmatter Copper) */}
+      {/* Gliding Active Indicator Bar (Achromatic lift + 3px Signal Vermilion pip) */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute top-0 rounded-lg bg-[#e78a53]/14 border border-[#e78a53]/28 shadow-[0_1px_2px_rgba(0,0,0,0.3)] z-0 flex items-center ${
+        className={`pointer-events-none absolute top-0 rounded-lg bg-white/[0.08] border border-white/[0.12] z-0 flex items-center ${
           collapsed ? "left-2 right-2 pl-1" : "left-3 right-3 pl-2.5"
         } ${
           animate
@@ -128,13 +129,13 @@ function SlidingSidebarNav({
           opacity: indicator.ready ? 1 : 0,
         }}
       >
-        <span className="w-1 h-4 bg-[#e78a53] rounded-[2px] shrink-0" />
+        <span className="w-[3px] h-4 bg-[var(--dd-accent)] rounded-[2px] shrink-0" />
       </div>
 
       {groups.map((group) => (
         <div key={group.heading} className="relative z-10">
           {!collapsed && (
-            <div className="px-2.5 mb-1.5 text-[10px] font-mono font-semibold tracking-wider text-[#8f8a84]">
+            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[#8a8a93]">
               {group.heading}
             </div>
           )}
@@ -153,12 +154,12 @@ function SlidingSidebarNav({
                   onClick={onNavigate}
                   data-active={isItemActive ? "true" : undefined}
                   aria-current={isItemActive ? "page" : undefined}
-                  className={`relative z-10 flex items-center rounded-lg py-2 text-xs transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e78a53] ${
+                  className={`relative z-10 flex items-center rounded-lg py-2 text-xs transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dd-accent)] ${
                     collapsed ? "justify-center px-0" : "justify-between gap-2 px-2.5"
                   } ${
                     isItemActive
-                      ? "text-[#f1efed] font-semibold"
-                      : "text-[#c8c4be]/85 hover:bg-white/[0.06] hover:text-[#f1efed]"
+                      ? "text-[#f4f4f5] font-semibold"
+                      : "text-[#c8c8cd]/85 hover:bg-white/[0.06] hover:text-[#f4f4f5]"
                   }`}
                 >
                   <span
@@ -168,17 +169,19 @@ function SlidingSidebarNav({
                   >
                     <Icon
                       className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
-                        isItemActive ? "text-[#e78a53]" : "text-[#8f8a84]"
+                        isItemActive ? "text-[var(--dd-accent)]" : "text-[#8a8a93]"
                       }`}
                     />
                     {!collapsed && <span className="truncate">{item.label}</span>}
                   </span>
-                  {!collapsed && typeof item.badge === "number" && (
+                  {!collapsed && item.badge !== undefined && (
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums shrink-0 ${
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium tabular-nums shrink-0 ${
                         isItemActive
-                          ? "bg-[#e78a53]/20 text-[#fbcb97] border border-[#e78a53]/35"
-                          : "bg-white/[0.06] text-[#c8c4be] border border-white/10"
+                          ? "bg-white/[0.12] text-[#f4f4f5] border border-white/[0.18]"
+                          : typeof item.badge === "string"
+                            ? "bg-[var(--dd-accent)]/20 text-[#fda492] border border-[var(--dd-accent)]/30"
+                            : "bg-white/[0.05] text-[#a1a1aa] border border-white/10"
                       }`}
                     >
                       {item.badge}
@@ -194,8 +197,8 @@ function SlidingSidebarNav({
       {projects.length > 0 && (
         <div className="relative z-10">
           {!collapsed && (
-            <div className="px-2.5 mb-1.5 text-[10px] font-mono font-semibold tracking-wider text-[#8f8a84]">
-              DEPLOYMENTS ({projects.length})
+            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[#8a8a93]">
+              Deployments ({projects.length})
             </div>
           )}
           <div className="space-y-0.5">
@@ -211,12 +214,12 @@ function SlidingSidebarNav({
                   onClick={onNavigate}
                   data-active={isProjActive ? "true" : undefined}
                   aria-current={isProjActive ? "page" : undefined}
-                  className={`relative z-10 flex items-center rounded-lg py-2 text-xs transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e78a53] ${
+                  className={`relative z-10 flex items-center rounded-lg py-2 text-xs transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dd-accent)] ${
                     collapsed ? "justify-center px-0" : "justify-between gap-2 px-2.5"
                   } ${
                     isProjActive
-                      ? "text-[#f1efed] font-semibold"
-                      : "text-[#c8c4be]/85 hover:bg-white/[0.06] hover:text-[#f1efed]"
+                      ? "text-[#f4f4f5] font-semibold"
+                      : "text-[#c8c8cd]/85 hover:bg-white/[0.06] hover:text-[#f4f4f5]"
                   }`}
                 >
                   <span
@@ -229,16 +232,16 @@ function SlidingSidebarNav({
                       style={{
                         backgroundColor:
                           p.container_filter_key === "running"
-                            ? "#34d399"
+                            ? "#2ec27e"
                             : p.container_filter_key === "degraded"
-                              ? "#f59e0b"
-                              : "#8f8a84",
+                              ? "#eab308"
+                              : "#71717a",
                       }}
                     />
                     {!collapsed && <span className="truncate">{p.name}</span>}
                   </span>
                   {!collapsed && p.github_repo_full && (
-                    <GitBranch className="h-3 w-3 text-[#8f8a84] shrink-0" />
+                    <GitBranch className="h-3 w-3 text-[#71717a] shrink-0" />
                   )}
                 </Link>
               );
@@ -268,6 +271,9 @@ function resolveRouteHeader(pathname: string, projectName?: string): {
   }
   if (pathname.startsWith("/telemetry")) {
     return { section: "Infrastructure", title: "Node Telemetry" };
+  }
+  if (pathname.startsWith("/system")) {
+    return { section: "Infrastructure", title: "System Control" };
   }
   if (pathname.startsWith("/activity")) {
     return { section: "Governance", title: "Activity Audit Log" };
@@ -306,6 +312,20 @@ export function AppShell({
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"
   );
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    let active = true;
+    apiFetch<UpdateStatusResponse>("/api/v1/system/update/status")
+      .then((res) => {
+        if (active) setUpdateAvailable(Boolean(res.update_available));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [auth?.authenticated]);
 
   const toggleCollapse = useCallback(() => {
     setCollapsed((prev) => {
@@ -375,17 +395,23 @@ export function AppShell({
 
   const navGroups: NavGroup[] = [
     {
-      heading: "CONTROL PLANE",
+      heading: "Workspace",
       items: [
         { to: "/", label: "Overview", icon: LayoutDashboard, end: true, badge: projects.length },
-        { to: "/new", label: "Deploy Repo", icon: Rocket },
+        { to: "/new", label: "New Deployment", icon: UploadCloud },
         { to: "/databases", label: "Databases", icon: Database, badge: databasesCount },
       ],
     },
     {
-      heading: "INFRASTRUCTURE",
+      heading: "Infrastructure",
       items: [
         { to: "/telemetry", label: "Node Telemetry", icon: Activity },
+        {
+          to: "/system",
+          label: "System Control",
+          icon: Sliders,
+          badge: updateAvailable ? "New" : undefined,
+        },
         { to: "/activity", label: "Activity Ledger", icon: History },
         { to: "/settings", label: "Platform Settings", icon: Settings },
       ],
@@ -412,29 +438,29 @@ export function AppShell({
   );
 
   const renderSidebarContent = (isCollapsed: boolean) => (
-    <div className="flex h-full flex-col bg-rail-grid text-[#f1efed]">
+    <div className="flex h-full flex-col bg-[var(--dd-rail)] text-[#f4f4f5]">
       {/* Brand Header */}
       <div className={`border-b border-white/[0.08] ${isCollapsed ? "px-2 py-4" : "px-4 py-4"}`}>
         <div className={`flex items-center gap-2 ${isCollapsed ? "justify-center" : "justify-between"}`}>
           <Link to="/" className="flex items-center gap-2.5 min-w-0" title="DockDeck Overview">
-            <div className="h-9 w-9 rounded-lg bg-white/[0.06] border border-white/[0.12] flex items-center justify-center p-1.5 shrink-0">
+            <div className="h-9 w-9 rounded-lg bg-white/[0.05] border border-white/[0.11] flex items-center justify-center p-1.5 shrink-0">
               <svg className="h-5 w-5" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-                <rect x="2" y="3" width="28" height="7" rx="1.5" stroke="#e5e1dc" strokeWidth="1.9" />
-                <rect x="2" y="12.5" width="28" height="7" rx="1.5" stroke="#e5e1dc" strokeWidth="1.9" />
-                <rect x="2" y="22" width="28" height="7" rx="1.5" stroke="#8f8a84" strokeWidth="1.9" />
-                <circle cx="7" cy="6.5" r="2" fill="#e78a53" />
-                <circle cx="7" cy="16" r="1.8" fill="#5f8787" />
-                <line x1="12" y1="6.5" x2="25" y2="6.5" stroke="#e5e1dc" strokeWidth="1.7" strokeLinecap="round" />
-                <line x1="12" y1="16" x2="22" y2="16" stroke="#8f8a84" strokeWidth="1.7" strokeLinecap="round" />
+                <rect x="2" y="3" width="28" height="7" rx="1.5" stroke="#e4e4e7" strokeWidth="1.9" />
+                <rect x="2" y="12.5" width="28" height="7" rx="1.5" stroke="#e4e4e7" strokeWidth="1.9" />
+                <rect x="2" y="22" width="28" height="7" rx="1.5" stroke="#71717a" strokeWidth="1.9" />
+                <circle cx="7" cy="6.5" r="2" fill="#f25438" />
+                <circle cx="7" cy="16" r="1.8" fill="#2ec27e" />
+                <line x1="12" y1="6.5" x2="25" y2="6.5" stroke="#e4e4e7" strokeWidth="1.7" strokeLinecap="round" />
+                <line x1="12" y1="16" x2="22" y2="16" stroke="#71717a" strokeWidth="1.7" strokeLinecap="round" />
               </svg>
             </div>
             {!isCollapsed && (
               <div className="min-w-0">
-                <div className="text-sm font-semibold tracking-tight text-[#f1efed] truncate">
+                <div className="text-sm font-semibold tracking-tight text-[#f4f4f5] truncate">
                   DockDeck
                 </div>
-                <div className="text-[10px] font-mono text-[#8f8a84] truncate">
-                  {telemetry ? telemetry.machine_model : "HOMELAB CLOUD"}
+                <div className="text-[11px] text-[#8a8a93] truncate">
+                  {telemetry ? telemetry.machine_model : "Homelab Cloud"}
                 </div>
               </div>
             )}
@@ -489,67 +515,110 @@ export function AppShell({
           telemetry && (
             <Link
               to="/telemetry"
-              title={`CPU ${telemetry.cpu_percent.toFixed(0)}% · RAM ${telemetry.ram_percent}%`}
+              title={`CPU ${telemetry.cpu_percent.toFixed(0)}% | RAM ${telemetry.ram_percent}%${
+                telemetry.battery_percent !== null ? ` | BAT ${telemetry.battery_percent}%` : ""
+              }`}
               className="block rounded-lg bg-white/[0.04] border border-white/[0.08] p-2 space-y-1.5"
             >
               <div className="h-1 rounded-full bg-white/10 overflow-hidden">
                 <div
-                  className="h-full bg-[#e78a53]"
+                  className="h-full bg-[#f25438]"
                   style={{ width: `${Math.min(100, telemetry.cpu_percent)}%` }}
                 />
               </div>
               <div className="h-1 rounded-full bg-white/10 overflow-hidden">
                 <div
-                  className="h-full bg-[#5f8787]"
+                  className="h-full bg-[#38bdf8]"
                   style={{ width: `${Math.min(100, telemetry.ram_percent)}%` }}
                 />
               </div>
+              {telemetry.battery_percent !== null && (
+                <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full"
+                    style={{
+                      width: `${Math.min(100, telemetry.battery_percent)}%`,
+                      backgroundColor:
+                        telemetry.battery_percent <= 20
+                          ? "#fb7185"
+                          : telemetry.battery_percent <= 45
+                            ? "#eab308"
+                            : "#2ec27e",
+                    }}
+                  />
+                </div>
+              )}
             </Link>
           )
         ) : (
           <div className="rounded-lg bg-white/[0.04] border border-white/[0.08] p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#f1efed]">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#f4f4f5]">
               <span className="flex items-center gap-1.5 min-w-0">
-                <Cpu className="h-3.5 w-3.5 text-[#e78a53] shrink-0" />
+                <Cpu className="h-3.5 w-3.5 text-[#f25438] shrink-0" />
                 <span className="truncate">Host Compute</span>
               </span>
               {auth?.github_connected ? (
-                <span className="font-mono text-[10px] text-[#34d399] truncate">
+                <span className="text-[11px] font-medium text-[#2ec27e] truncate">
                   @{auth.github_username}
                 </span>
               ) : (
-                <Link to="/new" className="font-mono text-[10px] text-[#e78a53] hover:underline">
-                  Link GH
+                <Link to="/new" className="text-[11px] font-medium text-[#f25438] hover:underline">
+                  Link GitHub
                 </Link>
               )}
             </div>
 
             {telemetry && (
-              <div className="space-y-1.5 pt-1 border-t border-white/[0.08] font-mono text-[10px] tabular-nums">
+              <div className="space-y-1.5 pt-1 border-t border-white/[0.08] text-[11px] tabular-nums">
                 <div className="space-y-0.5">
-                  <div className="flex justify-between text-[#c8c4be]">
+                  <div className="flex justify-between text-[#c8c8cd]">
                     <span>CPU</span>
                     <span>{telemetry.cpu_percent.toFixed(0)}%</span>
                   </div>
                   <div className="h-1 rounded-full bg-white/10 overflow-hidden">
                     <div
-                      className="h-full bg-[#e78a53] transition-all duration-300 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)]"
+                      className="h-full bg-[#f25438] transition-all duration-300 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)]"
                       style={{ width: `${Math.min(100, telemetry.cpu_percent)}%` }}
                     />
                   </div>
                 </div>
                 <div className="space-y-0.5">
-                  <div className="flex justify-between text-[#c8c4be]">
+                  <div className="flex justify-between text-[#c8c8cd]">
                     <span>RAM</span>
                     <span>{telemetry.ram_percent}%</span>
                   </div>
                   <div className="h-1 rounded-full bg-white/10 overflow-hidden">
                     <div
-                      className="h-full bg-[#5f8787] transition-all duration-300 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)]"
+                      className="h-full bg-[#38bdf8] transition-all duration-300 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)]"
                       style={{ width: `${Math.min(100, telemetry.ram_percent)}%` }}
                     />
                   </div>
                 </div>
+                {telemetry.battery_percent !== null && (
+                  <Link to="/system" className="block space-y-0.5 pt-0.5 hover:opacity-90">
+                    <div className="flex justify-between text-[#c8c8cd]">
+                      <span>Battery</span>
+                      <span>
+                        {telemetry.battery_percent}%
+                        {telemetry.battery_status ? ` · ${telemetry.battery_status}` : ""}
+                      </span>
+                    </div>
+                    <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full transition-all duration-300 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)]"
+                        style={{
+                          width: `${Math.min(100, telemetry.battery_percent)}%`,
+                          backgroundColor:
+                            telemetry.battery_percent <= 20
+                              ? "#fb7185"
+                              : telemetry.battery_percent <= 45
+                                ? "#eab308"
+                                : "#2ec27e",
+                        }}
+                      />
+                    </div>
+                  </Link>
+                )}
               </div>
             )}
           </div>
@@ -598,7 +667,7 @@ export function AppShell({
         }`}
       >
         <div
-          className="absolute inset-0 bg-[#0c0b0d]/70 backdrop-blur-[1px]"
+          className="absolute inset-0 bg-black/60"
           onClick={() => setDrawerOpen(false)}
         />
         <div
@@ -610,8 +679,8 @@ export function AppShell({
         </div>
       </div>
 
-      {/* Main Workspace Column (flush edge-to-edge so sticky header never shows dark corner notches) */}
-      <div className="flex-1 min-w-0 flex flex-col bg-[var(--dd-canvas)] bg-canvas-dots lg:border-l lg:border-[var(--dd-border)] overflow-x-clip">
+      {/* Main Workspace Column */}
+      <div className="flex-1 min-w-0 flex flex-col bg-[var(--dd-canvas)] lg:border-l lg:border-[var(--dd-border)] overflow-x-clip">
         {/* Clean Single-Row Scroll-Blur Sticky Header (21st.dev @shaban/components/header-3 style) */}
         <header
           className={`sticky top-0 z-30 h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
@@ -662,7 +731,7 @@ export function AppShell({
           <div className="flex items-center gap-2 shrink-0">
             <span className="hidden md:inline-flex">
               <LedgerTag variant={telemetry?.docker_connected ? "emerald" : "crimson"} dot>
-                {telemetry?.docker_connected ? "DOCKER ONLINE" : "DOCKER OFFLINE"}
+                {telemetry?.docker_connected ? "Docker online" : "Docker offline"}
               </LedgerTag>
             </span>
 
@@ -701,7 +770,7 @@ export function AppShell({
 
       {/* Ctrl+K Quick Command Palette */}
       {paletteOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-[#0c0b0d]/70 backdrop-blur-[1px]">
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-black/60">
           <div className="ux-popover-in w-full max-w-lg rounded-xl border border-[var(--dd-border-strong)] bg-[var(--dd-surface)] shadow-2xl overflow-hidden">
             <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-[var(--dd-border)]">
               <Command className="h-4 w-4 text-[var(--dd-accent)] shrink-0" />

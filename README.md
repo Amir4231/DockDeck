@@ -34,6 +34,8 @@ Most self-hosted PaaS dashboards drag along Node.js, Redis, message queues, and 
 | **Root & Subdomain Routing** | Serve on your main domain (`example.com`, leaving subdomain blank or `@`) or subdomains (`app.example.com`) via Traefik v3 with duplicate `409 Conflict` guards |
 | **Managed Databases** | 1-click isolated PostgreSQL, MariaDB, MySQL, MongoDB, Redis, and SQLite instances with persistent volumes & `.env` linking |
 | **Live Container Terminal** | In-browser `xterm.js` interactive shell bridged over WebSocket directly to Docker Engine `exec` |
+| **System Control & Battery Guardrails** | Monitor & control laptop battery health/charge limits, lid policy, backlight, power profiles, CPU governor/Turbo, ThinkPad fans, Wi-Fi/Bluetooth, systemd units, processes & host power |
+| **Safe Self-Update & `dockdeck-doctor`** | Detects GitHub Releases updates, captures hot SQLite + binary snapshots (`VACUUM INTO`), auto-rolls back on failed health checks, and ships `dockdeck-doctor` for SSH rescue |
 | **Darkmatter Control Plane** | High-contrast Darkmatter Dark (default) & Warm Stone Light themes, `Ctrl+B` collapsible gliding sidebar, and `Ctrl+K` quick jump |
 
 ---
@@ -69,6 +71,7 @@ Most self-hosted PaaS dashboards drag along Node.js, Redis, message queues, and 
 - **Live Delivery Pipeline Visualizer:** Animated real-time pipeline tracing `GitHub Repo → Actions CI → DockDeck Engine → Apps / Databases / Host Fleet` alongside a live activity ticker.
 - **Statistical Anomaly Engine:** Surfaces CPU spikes (`Z-score ≥ 2.5σ`), sustained RAM growth, crash-looping/unhealthy containers, thermals (`≥ 82°C`), disk pressure (`≥ 80% / 90%`), and discharging laptop battery alerts.
 - **Full Hardware Metrics:** Per-core CPU usage & load averages, memory/swap pressure, disk mounts, network interfaces, per-container Docker stats, and `1h / 6h / 24h` historical charts (7-day SQLite retention).
+- **System Control (`/system`):** Watch battery charge/wattage/health/cycles and enforce **Charge Limit Guardrails** (40–80%, 50–60%, custom, or Lenovo conservation mode), toggle **Lid-Close Keep-Awake** and screen backlight, switch **Power Profiles / CPU Governor / Turbo Boost**, adjust **ThinkPad Fan Levels** & Wi-Fi/Bluetooth `rfkill`, manage **systemd services + journald logs**, inspect/signal host processes, run **Safe Docker Prune** / journal vacuum / cache drops, enable **AC-loss power automation**, and trigger confirmed host reboot/shutdown.
 
 </td>
 <td width="50%" valign="top">
@@ -124,6 +127,7 @@ flowchart TB
         DockerAPI --> Apps
         DockerAPI --> ManagedDBs["Managed Databases\n(Postgres / MariaDB / MySQL / Mongo / Redis)"]
         DockerAPI --> HostCtrs["Existing Host Containers\n(e.g. traefik)"]
+        DockDeck --> SysCtl["Allowlisted System Helper\n(sysfs · systemd · logind · rfkill)"]
     end
 ```
 
@@ -135,7 +139,7 @@ flowchart TB
 | :--- | :--- |
 | **Backend & HTTP** | Rust (Edition 2024), Axum 0.8 (`ws`, `macros`), Tokio, Tower / Tower-HTTP (`compression-gzip`, `trace`), `reqwest` (`rustls-tls`) |
 | **Frontend & Embedding** | React 19, TypeScript, Tailwind CSS v4, Vite 6, `lucide-react`, `@xterm/xterm`, bundled via `rust-embed 8` |
-| **Database** | SQLite (WAL mode) via SQLx 0.8 with embedded migrations (`0001..0005`) |
+| **Database** | SQLite (WAL mode) via SQLx 0.8 with embedded migrations (`0001..0006`) |
 | **Docker & Telemetry** | `bollard 0.18` (Docker Engine API & exec WebSocket), Docker Compose v2 CLI, `sysinfo 0.33` |
 | **Security & Crypto** | `aes-gcm` (AES-256-GCM), `scrypt`, `hmac`, `sha2`, `subtle` (constant-time comparisons), `regex` |
 | **Release Binary** | Size-optimized release profile (`opt-level = "z"`, LTO, `codegen-units = 1`, `strip = true`) |
@@ -146,18 +150,23 @@ flowchart TB
 ```text
 DockDeck/
 ├── .github/workflows/release.yml   # Builds web SPA + optimized x86_64-unknown-linux-gnu binary
-├── deploy/homelab-panel.service    # Production systemd unit file
-├── migrations/                     # Embedded SQLx SQLite migrations (0001..0005)
+├── deploy/
+│   ├── install.sh                  # Universal 1-command Linux installer
+│   ├── dockdeck-sysctl-helper.sh   # Allowlisted root helper for hardware/systemd controls & safe self-updates
+│   ├── install-sysctl-helper.sh    # Standalone sudoers helper setup for existing installs
+│   ├── dockdeck-doctor.sh          # Standalone SSH rescue, DB check & rollback CLI (`/usr/local/bin/dockdeck-doctor`)
+│   └── homelab-panel.service       # Production systemd unit file
+├── migrations/                     # Embedded SQLx SQLite migrations (0001..0006)
 ├── src/
 │   ├── main.rs                     # Axum server bootstrap, telemetry sampler & background watchers
 │   ├── config.rs / db.rs / state.rs / models.rs / error.rs
-│   ├── routes/                     # auth, github, projects_api, databases, terminal, containers, telemetry, activity, settings
-│   └── services/                   # actions_watcher, anomaly, auto_deploy, compose_gen, crypto, databases, deploy, docker, error_translator, framework_detect, github, telemetry, telemetry_history, validation, workflow_gen
+│   ├── routes/                     # auth, github, projects_api, databases, terminal, containers, telemetry, system, activity, settings
+│   └── services/                   # actions_watcher, anomaly, auto_deploy, compose_gen, crypto, databases, deploy, docker, error_translator, framework_detect, github, system_control, telemetry, telemetry_history, updater, validation, workflow_gen
 ├── web/
 │   ├── public/favicon.svg
 │   └── src/
 │       ├── components/             # AppShell, ProgressMetricCard, DeployPipelineVisualizer, InkPrimitives, TerminalView
-│       └── pages/                  # OverviewPage, NewProjectPage, ProjectDetailPage, DatabasesPage, TelemetryPage, ActivityPage, SettingsPage, LoginPage
+│       └── pages/                  # OverviewPage, NewProjectPage, ProjectDetailPage, DatabasesPage, TelemetryPage, SystemControlPage, ActivityPage, SettingsPage, LoginPage
 └── DESIGN.md                       # Darkmatter design system tokens & component reference
 ```
 
@@ -208,7 +217,35 @@ The release workflow ([`.github/workflows/release.yml`](.github/workflows/releas
 - Reverse proxy (Traefik v3) attached to `proxy`
 - Tailscale installed and connected
 
-### 2. Prepare Directories & `.env`
+### 2. Quick 1-Command Install (Recommended)
+
+Run on any Debian/Ubuntu `x86_64` host as a user with `sudo` access:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Amir4231/DockDeck/main/deploy/install.sh | sudo bash
+```
+
+What this automatically handles for you:
+- Auto-detects your non-root Linux user (override with `--user <name>`), creates `/srv/dockdeck` and `/srv/apps`, and adds your user to `docker` and `systemd-journal`.
+- Auto-detects your Tailscale IP (`tailscale ip -4`) or falls back to `127.0.0.1:9000`, and generates `/srv/dockdeck/.env` with a fresh `MASTER_KEY` (preserving any existing `.env` on re-runs).
+- Downloads & SHA-256 verifies the latest `dockdeck-linux-x86_64` binary, creates the `proxy` Docker network if Docker is running, installs `homelab-panel.service`, and sets up `/usr/local/sbin/dockdeck-sysctl-helper` with `visudo`-checked `/etc/sudoers.d/dockdeck-sysctl`.
+
+Optional installer flags:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Amir4231/DockDeck/main/deploy/install.sh | \
+  sudo bash -s -- --user amir --domain example.com --bind 100.64.0.10:9000
+```
+
+Pass `--no-sysctl` to keep **System Control** in read-only mode without installing the sudoers helper.
+
+> [!IMPORTANT]
+> Back up `MASTER_KEY` from `/srv/dockdeck/.env` securely. All encrypted `.env` variables, registry PATs, GitHub OAuth credentials, and database passwords stored in SQLite depend on it.
+
+<details>
+<summary><strong>Manual Step-by-Step Installation</strong> (if you prefer installing without the script)</summary>
+
+#### Prepare Directories & `.env`
 
 ```bash
 sudo mkdir -p /srv/dockdeck /srv/apps
@@ -230,10 +267,7 @@ EOF
 chmod 600 /srv/dockdeck/.env
 ```
 
-> [!IMPORTANT]
-> Back up your `MASTER_KEY` securely. All encrypted `.env` variables, registry PATs, GitHub OAuth credentials, and database passwords stored in SQLite depend on it.
-
-### 3. Install Binary & systemd Service
+#### Install Binary & systemd Service
 
 ```bash
 cd /tmp
@@ -247,13 +281,32 @@ sudo systemctl enable --now homelab-panel
 sudo systemctl status homelab-panel
 ```
 
-### 4. Upgrading to a New Release
+</details>
+
+### 3. Enable System Control on an Existing Install
+
+If you already had DockDeck running before System Control was added, enable hardware/systemd write controls with:
 
 ```bash
-curl -fL https://github.com/Amir4231/DockDeck/releases/latest/download/dockdeck-linux-x86_64 -o /tmp/dockdeck
-sudo install -m 0755 /tmp/dockdeck /usr/local/bin/dockdeck
-sudo systemctl restart homelab-panel
+curl -fsSL https://raw.githubusercontent.com/Amir4231/DockDeck/main/deploy/install-sysctl-helper.sh | sudo bash
 ```
+
+### 4. Upgrading & Emergency Recovery (`dockdeck-doctor`)
+
+- **1-Click Self-Update from the UI (`/system?tab=updates`):** DockDeck checks GitHub Releases automatically, highlights when a newer version is available, and provides a **Backup & Update** button. Before swapping the binary, it takes a hot SQLite (`VACUUM INTO`) + binary + `.env` snapshot, verifies SHA-256 + `--version`, restarts `homelab-panel` via a detached `systemd-run` watchdog, and **instantly rolls back** both binary and database if `/api/v1/health` fails after restart.
+- **Re-run the CLI installer at any time:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Amir4231/DockDeck/main/deploy/install.sh | sudo bash
+  ```
+- **SSH Rescue Tool (`dockdeck-doctor`)** — always available on your server even if an update or schema change stops the web UI from booting:
+  ```bash
+  sudo dockdeck-doctor status                    # Inspect binary, systemd, /api/v1/health, SQLite & helper
+  sudo dockdeck-doctor backup pre-experiment     # Take a manual hot snapshot before testing changes
+  sudo dockdeck-doctor snapshots                 # List all saved recovery snapshots
+  sudo dockdeck-doctor rollback latest           # Instant full rollback (binary + SQLite DB)
+  sudo dockdeck-doctor verify-db --checkpoint    # Run PRAGMA integrity_check & view applied migrations
+  sudo dockdeck-doctor bundle                    # Export secret-redacted logs & diagnostics tarball
+  ```
 
 ### 5. Clean Private Access (No `:9000` Port)
 
@@ -281,6 +334,7 @@ sudo systemctl restart homelab-panel
 | `GITHUB_CLIENT_SECRET` | No | — | Optional GitHub OAuth App Client Secret (can also be configured in `/settings`). |
 | `DEFAULT_BASE_DOMAIN` | No | `amirdevs.org` | Default root/wildcard domain routed through Traefik v3 (editable in `/settings`). |
 | `MASTER_KEY` | **Yes** | — | 32-byte AES-256-GCM encryption key (64 hex chars or 32-byte base64). Generate via `openssl rand -hex 32`. |
+| `DOCKDECK_UPDATE_REPO` | No | `Amir4231/DockDeck` | GitHub `owner/repo` checked by the built-in self-updater in `/system?tab=updates`. |
 | `RUST_LOG` | No | `dockdeck=info,tower_http=info` | Structured tracing log filter. |
 
 ---
@@ -292,6 +346,7 @@ sudo systemctl restart homelab-panel
 - **At-rest AES-256-GCM encryption:** Environment variables, registry credentials, GitHub tokens, managed database passwords, and webhook tokens use per-secret random 96-bit nonces.
 - **Strict input & route validation:** Slugs and subdomains are validated against `^[a-z0-9-]+$` (with `@`/blank explicitly scoped to root domain) to block path traversal and Traefik label injection, backed by `409 Conflict` uniqueness checks.
 - **Constant-time webhooks & safe secret files:** Webhook calls verify Bearer tokens or HMAC-SHA256 signatures in constant time, `.env` files are written atomically with `0600` permissions on Unix, registry auth streams over `--password-stdin`, and per-project deploy locks prevent overlapping deployments.
+- **Privilege-separated System Control:** DockDeck continues running as an unprivileged user (`ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`); hardware and systemd write actions execute exclusively through `/usr/local/sbin/dockdeck-sysctl-helper` via a `visudo`-validated `/etc/sudoers.d/dockdeck-sysctl` allowlist with typed-hostname confirmation required for reboot/shutdown.
 
 ---
 

@@ -1,9 +1,29 @@
 import React, { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
-import { Check, Copy, X } from "lucide-react";
+import { Copy, X } from "lucide-react";
 
-type TopAccent = "copper" | "teal" | "navy" | "blue" | "emerald" | "amber" | "crimson";
+function InlineCheckIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="13"
+      height="13"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+    </svg>
+  );
+}
+
+type TopAccent = "cobalt" | "copper" | "teal" | "navy" | "blue" | "emerald" | "amber" | "crimson";
 
 const ACCENT_TOP: Record<TopAccent, string> = {
+  cobalt: "border-t-[3px] border-t-[var(--dd-accent)]",
   copper: "border-t-[3px] border-t-[var(--dd-accent)]",
   teal: "border-t-[3px] border-t-[var(--dd-teal)]",
   navy: "border-t-[3px] border-t-[var(--dd-accent)]",
@@ -17,14 +37,17 @@ export function Frame({
   children,
   className = "",
   topAccent,
+  stageFrame = false,
 }: {
   children: React.ReactNode;
   className?: string;
   brackets?: boolean;
   topAccent?: TopAccent;
+  stageFrame?: boolean;
 }) {
   const accentCls = topAccent ? ACCENT_TOP[topAccent] : "";
-  return <div className={`surface-card ${accentCls} ${className}`}>{children}</div>;
+  const stageCls = stageFrame ? "dd-stage-frame" : "";
+  return <div className={`surface-card ${accentCls} ${stageCls} ${className}`}>{children}</div>;
 }
 
 export function LedgerTag({
@@ -34,7 +57,7 @@ export function LedgerTag({
   dot = false,
 }: {
   children: React.ReactNode;
-  variant?: "emerald" | "amber" | "crimson" | "cyan" | "slate";
+  variant?: "emerald" | "amber" | "crimson" | "cyan" | "teal" | "slate";
   className?: string;
   dot?: boolean;
 }) {
@@ -51,9 +74,11 @@ export function LedgerTag({
                   ? "var(--dd-amber)"
                   : variant === "crimson"
                     ? "var(--dd-crimson)"
-                    : variant === "cyan"
-                      ? "var(--dd-accent)"
-                      : "var(--dd-muted)",
+                    : variant === "teal"
+                      ? "var(--dd-teal)"
+                      : variant === "cyan"
+                        ? "var(--dd-accent)"
+                        : "var(--dd-muted)",
           }}
         />
       )}
@@ -62,10 +87,11 @@ export function LedgerTag({
   );
 }
 
-export function ledgerVariantFromClass(cls: string): "emerald" | "amber" | "crimson" | "cyan" | "slate" {
+export function ledgerVariantFromClass(cls: string): "emerald" | "amber" | "crimson" | "cyan" | "teal" | "slate" {
   if (cls.includes("emerald")) return "emerald";
   if (cls.includes("amber")) return "amber";
   if (cls.includes("crimson")) return "crimson";
+  if (cls.includes("teal")) return "teal";
   if (cls.includes("cyan")) return "cyan";
   return "slate";
 }
@@ -155,7 +181,7 @@ export function SlidingTabs<T extends string>({
             <span>{t.label}</span>
             {t.badge !== undefined && (
               <span
-                className={`rounded-[3px] px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                className={`rounded-[3px] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                   isActive
                     ? "bg-[var(--dd-accent)]/12 text-[var(--dd-accent)]"
                     : "bg-[var(--dd-surface)]/80 text-[var(--dd-muted)] border border-[var(--dd-border)]"
@@ -171,33 +197,69 @@ export function SlidingTabs<T extends string>({
   );
 }
 
-export function CopyChip({ value, label = "Copy" }: { value: string; label?: string }) {
+export function CopyChip({
+  value,
+  label = "Copy",
+  disabled = false,
+  className = "",
+}: {
+  value: string;
+  label?: string;
+  disabled?: boolean;
+  className?: string;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
+    if (!value || disabled) return;
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(value);
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(value);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (!ok) {
+      // Fallback for plain HTTP Tailscale URLs (100.x.x.x) where navigator.clipboard is blocked
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // ignore
     }
   };
 
   return (
     <button
       type="button"
+      disabled={disabled || !value}
       onClick={handleCopy}
-      className="nf-btn nf-btn-secondary nf-btn-sm font-mono"
+      className={`nf-btn nf-btn-secondary nf-btn-sm font-mono ${className}`}
     >
       {copied ? (
         <>
-          <Check size={13} className="text-[var(--dd-emerald)]" />
+          <InlineCheckIcon className="text-[var(--dd-emerald)] shrink-0" />
           <span>Copied</span>
         </>
       ) : (
         <>
-          <Copy size={13} className="text-[var(--dd-muted)]" />
+          <Copy size={13} className="text-[var(--dd-muted)] shrink-0" />
           <span>{label}</span>
         </>
       )}
