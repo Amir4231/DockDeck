@@ -185,6 +185,16 @@ if [[ "$INSTALL_SYSCTL" != "true" ]]; then
   NO_NEW_PRIVS="true"
 fi
 
+# Preserve or auto-enable CAP_NET_BIND_SERVICE when BIND_ADDR uses a privileged port (< 1024)
+ACTIVE_BIND_ADDR="$(awk -F= '/^BIND_ADDR=/{print $2; exit}' "$ENV_FILE" | tr -d '[:space:]')"
+ACTIVE_PORT="${ACTIVE_BIND_ADDR##*:}"
+CAP_LINE=""
+if [[ "$ACTIVE_PORT" =~ ^[0-9]+$ ]] && (( ACTIVE_PORT < 1024 )); then
+  CAP_LINE="AmbientCapabilities=CAP_NET_BIND_SERVICE"
+elif [[ -f "$SERVICE_FILE" ]] && grep -q 'CAP_NET_BIND_SERVICE' "$SERVICE_FILE"; then
+  CAP_LINE="AmbientCapabilities=CAP_NET_BIND_SERVICE"
+fi
+
 cat >"$SERVICE_FILE" <<EOF
 [Unit]
 Description=DockDeck Homelab Control Panel
@@ -202,6 +212,7 @@ Environment=DOCKER_CONFIG=/srv/apps/.docker
 ExecStart=/usr/local/bin/dockdeck
 Restart=always
 RestartSec=3
+${CAP_LINE}
 
 # Hardening compatible with Docker socket, /srv/apps, and allowlisted sudoers helper
 NoNewPrivileges=${NO_NEW_PRIVS}
