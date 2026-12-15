@@ -913,6 +913,8 @@ pub struct DropInspectionResponse {
     pub env_example_keys: Vec<String>,
     pub package_manager: String,
     pub file_count: usize,
+    pub sub_apps: Vec<crate::services::archive::DetectedSubApp>,
+    pub top_level_entries: Vec<String>,
 }
 
 pub async fn inspect_drop(body: Bytes) -> AppResult<Json<DropInspectionResponse>> {
@@ -939,6 +941,8 @@ pub async fn inspect_drop(body: Bytes) -> AppResult<Json<DropInspectionResponse>
             env_example_keys: insp.env_example_keys,
             package_manager: insp.package_manager,
             file_count: info.file_count,
+            sub_apps: insp.sub_apps,
+            top_level_entries: insp.top_level_entries,
         })
     })
     .await

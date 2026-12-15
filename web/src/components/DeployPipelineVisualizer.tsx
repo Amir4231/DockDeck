@@ -186,7 +186,7 @@ export function LiveDeployPipelineCard({
                 ? "text-[var(--dd-emerald)]"
                 : active
                   ? "text-[var(--dd-amber)]"
-                  : "text-[var(--dd-faint)]";
+                  : "text-[var(--dd-muted)]";
 
           return (
             <div

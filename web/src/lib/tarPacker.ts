@@ -1,3 +1,8 @@
+export interface SubAppHint {
+  path: string;
+  label: string;
+}
+
 export interface PackedDrop {
   blob: Blob;
   filename: string;
@@ -6,6 +11,7 @@ export interface PackedDrop {
   totalBytes: number;
   rootName: string;
   isArchivePassthrough: boolean;
+  subAppHints?: SubAppHint[];
 }
 
 const IGNORED_DIRS = new Set([
@@ -99,6 +105,74 @@ function createTarHeader(path: string, size: number, mtimeSec: number): Uint8Arr
   return hdr;
 }
 
+const IGNORED_SUBAPP_HINTS = new Set([
+  ...IGNORED_DIRS,
+  "dist",
+  "build",
+  "out",
+  "vendor",
+  "firmware",
+  "docs",
+  "deploy",
+  "migrations",
+  "scripts",
+  "tests",
+]);
+
+function detectSubAppHints(relPaths: string[]): SubAppHint[] {
+  const partsList = relPaths.map((p) => p.split("/").filter(Boolean)).filter((p) => p.length > 0);
+  if (partsList.length === 0) return [];
+
+  // Unwrap a single common top-level wrapper folder (e.g. dropped "KVDigitalID/...")
+  const firstSegment = partsList[0][0];
+  const allShareWrapper =
+    partsList.every((p) => p.length > 1 && p[0] === firstSegment);
+  const normalized = allShareWrapper ? partsList.map((p) => p.slice(1)) : partsList;
+
+  const rootFiles = new Set(
+    normalized.filter((p) => p.length === 1).map((p) => p[0].toLowerCase())
+  );
+  const hasRootMarker =
+    rootFiles.has("dockerfile") ||
+    rootFiles.has("package.json") ||
+    rootFiles.has("cargo.toml") ||
+    rootFiles.has("go.mod") ||
+    rootFiles.has("requirements.txt") ||
+    rootFiles.has("pyproject.toml") ||
+    rootFiles.has("composer.json") ||
+    rootFiles.has("artisan") ||
+    rootFiles.has("index.php") ||
+    Array.from(rootFiles).some((f) => f.endsWith(".html"));
+
+  if (hasRootMarker) return [];
+
+  const dirFiles = new Map<string, Set<string>>();
+  for (const parts of normalized) {
+    if (parts.length === 2) {
+      const dir = parts[0];
+      if (dir.startsWith(".") || IGNORED_SUBAPP_HINTS.has(dir.toLowerCase())) continue;
+      if (!dirFiles.has(dir)) dirFiles.set(dir, new Set());
+      dirFiles.get(dir)!.add(parts[1].toLowerCase());
+    }
+  }
+
+  const hints: SubAppHint[] = [];
+  for (const [dir, files] of dirFiles.entries()) {
+    let label = "";
+    if (files.has("dockerfile")) label = "Dockerfile";
+    else if (files.has("cargo.toml")) label = "Rust";
+    else if (files.has("package.json")) label = "Node / JS";
+    else if (files.has("go.mod")) label = "Go";
+    else if (files.has("requirements.txt") || files.has("pyproject.toml")) label = "Python";
+    else if (files.has("composer.json") || files.has("artisan") || files.has("index.php")) label = "PHP";
+    else if (files.has("index.html")) label = "Static HTML";
+    if (label) {
+      hints.push({ path: dir, label });
+    }
+  }
+  return hints.sort((a, b) => a.path.localeCompare(b.path));
+}
+
 async function packEntriesToTarGz(
   entries: { relPath: string; file: File }[],
   rootName: string,
@@ -107,6 +181,8 @@ async function packEntriesToTarGz(
   if (entries.length === 0) {
     throw new Error("No deployable source files found in selection.");
   }
+
+  const subAppHints = detectSubAppHints(entries.map((e) => e.relPath));
 
   let totalBytes = 0;
   const chunks: Uint8Array[] = [];
@@ -143,6 +219,7 @@ async function packEntriesToTarGz(
       totalBytes,
       rootName,
       isArchivePassthrough: false,
+      subAppHints,
     };
   }
 
@@ -154,6 +231,7 @@ async function packEntriesToTarGz(
     totalBytes,
     rootName,
     isArchivePassthrough: false,
+    subAppHints,
   };
 }
 

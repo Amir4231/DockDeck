@@ -172,6 +172,15 @@ export interface RepoInspection {
   env_example_keys: string[];
 }
 
+export interface DetectedSubApp {
+  path: string;
+  framework: string;
+  framework_label: string;
+  has_dockerfile: boolean;
+  detected_port: number;
+  package_manager: string;
+}
+
 export interface DropInspection {
   framework: string;
   framework_label: string;
@@ -181,6 +190,8 @@ export interface DropInspection {
   env_example_keys: string[];
   package_manager: string;
   file_count: number;
+  sub_apps?: DetectedSubApp[];
+  top_level_entries?: string[];
 }
 
 export interface ProjectRecord {

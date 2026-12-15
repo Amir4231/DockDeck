@@ -644,18 +644,18 @@ export function ProjectDetailPage({ onRefreshShell }: { onRefreshShell: () => vo
           )}
 
           {/* Live Terminal Output */}
-          <div className="rounded-lg border border-[var(--nf-line)] bg-[#16161b] p-3 font-mono text-xs leading-relaxed max-h-72 overflow-y-auto space-y-0.5">
+          <div className="rounded-lg border border-[var(--dd-border-strong)] bg-[#16161b] p-3 font-mono text-xs leading-relaxed max-h-72 overflow-y-auto space-y-0.5">
             {deployLogs.map((line, i) => (
               <div
                 key={i}
                 className={
                   line.startsWith("[ERROR]")
-                    ? "text-red-400"
+                    ? "text-rose-300"
                     : line.startsWith("[HINT]")
                       ? "text-amber-300"
                       : line.startsWith("==>")
-                        ? "text-cyan-400 font-semibold"
-                        : "text-zinc-300"
+                        ? "text-sky-300 font-semibold"
+                        : "text-zinc-200"
                 }
               >
                 {line}

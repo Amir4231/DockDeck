@@ -829,10 +829,56 @@ impl DeployEngine {
     ) -> Result<()> {
         self.update_stage(deployment_id, "building", buf, None).await;
 
-        let ctx_for_inspect = context_dir.to_path_buf();
-        let inspection = tokio::task::spawn_blocking(move || inspect_local_dir(&ctx_for_inspect))
+        if !context_dir.exists() {
+            bail!(
+                "Root directory '{}' does not exist in extracted bundle",
+                project.root_dir
+            );
+        }
+
+        let mut effective_context_dir = context_dir.to_path_buf();
+        let ctx_for_inspect = effective_context_dir.clone();
+        let mut inspection = tokio::task::spawn_blocking(move || inspect_local_dir(&ctx_for_inspect))
             .await
             .context("Directory inspection task panicked")??;
+
+        if project.root_dir.trim().is_empty()
+            && !inspection.has_dockerfile
+            && inspection.framework == DetectedFramework::Docker
+        {
+            if inspection.sub_apps.len() == 1 {
+                let sub = &inspection.sub_apps[0];
+                push_log(
+                    logs,
+                    buf,
+                    &format!(
+                        "--> Auto-selected single deployable subdirectory '{}' ({})",
+                        sub.path, sub.framework_label
+                    ),
+                );
+                effective_context_dir = effective_context_dir.join(&sub.path);
+                let sub_ctx = effective_context_dir.clone();
+                inspection = tokio::task::spawn_blocking(move || inspect_local_dir(&sub_ctx))
+                    .await
+                    .context("Subdirectory inspection task panicked")??;
+            } else if inspection.sub_apps.len() > 1 {
+                let summary = inspection
+                    .sub_apps
+                    .iter()
+                    .map(|s| format!("{} ({})", s.path, s.framework_label))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                push_log(
+                    logs,
+                    buf,
+                    &format!("[HINT] Monorepo detected with sub-apps: {}", summary),
+                );
+                bail!(
+                    "No root Dockerfile found. Detected sub-apps: {}. Set Root Directory in project settings or add a root Dockerfile.",
+                    summary
+                );
+            }
+        }
 
         let fw = if project.framework.trim().is_empty() || project.framework == "docker" {
             inspection.framework
@@ -840,10 +886,15 @@ impl DeployEngine {
             DetectedFramework::from_key(&project.framework)
         };
 
-        let existing_dockerfile = context_dir.join("Dockerfile");
-        let dockerfile_path = if existing_dockerfile.exists() {
+        let existing_dockerfile = inspection
+            .dockerfile_name
+            .as_ref()
+            .map(|name| effective_context_dir.join(name))
+            .filter(|p| p.exists());
+
+        let dockerfile_path = if let Some(existing) = existing_dockerfile {
             push_log(logs, buf, "--> Using repository Dockerfile");
-            existing_dockerfile
+            existing
         } else {
             let route_port = sqlx::query_scalar::<_, i64>(
                 "SELECT internal_port FROM project_routes WHERE project_id = ?1 ORDER BY id ASC LIMIT 1",
@@ -854,10 +905,23 @@ impl DeployEngine {
             .unwrap_or_else(|| inspection.detected_port as i64)
             .clamp(1, 65535) as u16;
 
-            let df_content = generate_dockerfile_for_pm(fw, route_port, &inspection.package_manager)
-                .context("No Dockerfile found and framework could not be auto-detected")?;
+            let Some(df_content) =
+                generate_dockerfile_for_pm(fw, route_port, &inspection.package_manager)
+            else {
+                let entries = if inspection.top_level_entries.is_empty() {
+                    "(empty directory)".to_string()
+                } else {
+                    inspection.top_level_entries.join(", ")
+                };
+                push_log(
+                    logs,
+                    buf,
+                    &format!("[HINT] Top-level entries found: {}", entries),
+                );
+                bail!("No Dockerfile found and framework could not be auto-detected");
+            };
 
-            let ephemeral_df = context_dir.join(".dockdeck.Dockerfile");
+            let ephemeral_df = effective_context_dir.join(".dockdeck.Dockerfile");
             atomic_write_file(&ephemeral_df, df_content.as_bytes(), false).await?;
             push_log(
                 logs,
@@ -872,7 +936,7 @@ impl DeployEngine {
             ephemeral_df
         };
 
-        let dockerignore_path = context_dir.join(".dockerignore");
+        let dockerignore_path = effective_context_dir.join(".dockerignore");
         if !dockerignore_path.exists() {
             let ignore_content = default_dockerignore_for(fw);
             let _ = atomic_write_file(&dockerignore_path, ignore_content.as_bytes(), false).await;
@@ -906,7 +970,7 @@ impl DeployEngine {
         let (build_ok, _) = self
             .docker
             .run_docker_build_streaming(
-                context_dir,
+                &effective_context_dir,
                 &dockerfile_path,
                 &[tagged_sha.clone(), tagged_latest],
                 &build_args,

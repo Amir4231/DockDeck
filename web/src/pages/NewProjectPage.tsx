@@ -273,20 +273,46 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
   const handleDropPacked = async (packed: PackedDrop) => {
     setPackedDrop(packed);
     setDropInspecting(true);
+    setRootDir("");
     try {
       const insp = await apiUpload<DropInspection>("/api/v1/projects/drop/inspect", packed.blob);
       setDropInspection(insp);
       const nextSlug = sanitizeSlugFromName(packed.rootName || "dropped-app");
       if (!name.trim()) setName(packed.rootName || "Dropped App");
       if (!slug.trim()) setSlug(nextSlug);
-      setFramework(insp.framework);
-      setRoutes([
-        {
-          subdomain: slug.trim() || nextSlug,
-          container_service: "app",
-          internal_port: insp.detected_port,
-        },
-      ]);
+
+      const subApps = insp.sub_apps ?? [];
+      if (!insp.has_dockerfile && insp.framework === "docker" && subApps.length === 1) {
+        const sub = subApps[0];
+        setRootDir(sub.path);
+        setFramework(sub.framework);
+        setRoutes([
+          {
+            subdomain: slug.trim() || nextSlug,
+            container_service: "app",
+            internal_port: sub.detected_port,
+          },
+        ]);
+        pushToast(`Auto-selected ${sub.path}/ (${sub.framework_label}, ${insp.file_count} files)`);
+      } else {
+        setFramework(insp.framework);
+        setRoutes([
+          {
+            subdomain: slug.trim() || nextSlug,
+            container_service: "app",
+            internal_port: insp.detected_port,
+          },
+        ]);
+        if (!insp.has_dockerfile && insp.framework === "docker" && subApps.length > 1) {
+          pushToast(
+            "Monorepo detected — choose a sub-app folder below or add a root Dockerfile",
+            "error"
+          );
+        } else {
+          pushToast(`Inspected ${insp.framework_label} (${insp.package_manager}, ${insp.file_count} files)`);
+        }
+      }
+
       if (insp.env_example_keys.length > 0 && envVars.length === 0) {
         setEnvVars(
           insp.env_example_keys.map((k) => ({
@@ -296,7 +322,6 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
           }))
         );
       }
-      pushToast(`Inspected ${insp.framework_label} (${insp.package_manager}, ${insp.file_count} files)`);
     } catch (e: unknown) {
       pushToast(e instanceof Error ? e.message : "Failed to inspect dropped bundle", "error");
     } finally {
@@ -398,6 +423,13 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
       (r.description ?? "").toLowerCase().includes(repoSearch.toLowerCase())
   );
 
+  const dropNeedsTarget =
+    mode === "drop" &&
+    Boolean(dropInspection) &&
+    !dropInspection!.has_dockerfile &&
+    dropInspection!.framework === "docker" &&
+    !rootDir.trim();
+
   const canDeploy =
     name.trim().length > 0 &&
     slug.trim().length > 0 &&
@@ -406,7 +438,7 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
     (mode === "github"
       ? Boolean(selectedRepo)
       : mode === "drop"
-        ? Boolean(packedDrop) && !dropInspecting
+        ? Boolean(packedDrop) && !dropInspecting && !dropNeedsTarget
         : imageRef.trim().length > 0 || composeMode === "custom_compose");
 
   return (
@@ -602,18 +634,70 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
             busy={dropInspecting}
           />
           {dropInspection && (
-            <div className="surface-well p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <LedgerTag variant="cyan">{dropInspection.framework_label}</LedgerTag>
-                <LedgerTag variant="teal">{dropInspection.package_manager}</LedgerTag>
-                <LedgerTag variant={dropInspection.has_dockerfile ? "emerald" : "amber"}>
-                  {dropInspection.has_dockerfile ? "Custom Dockerfile" : "BuildKit Auto-Recipe"}
-                </LedgerTag>
+            <div className="space-y-3">
+              <div className="surface-well p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <LedgerTag variant="cyan">{dropInspection.framework_label}</LedgerTag>
+                  <LedgerTag variant="teal">{dropInspection.package_manager}</LedgerTag>
+                  <LedgerTag variant={dropInspection.has_dockerfile ? "emerald" : "amber"}>
+                    {dropInspection.has_dockerfile ? "Custom Dockerfile" : "BuildKit Auto-Recipe"}
+                  </LedgerTag>
+                </div>
+                <span className="text-xs text-[var(--dd-muted)] tabular-nums">
+                  {dropInspection.file_count} files on port{" "}
+                  <span className="font-mono text-[var(--dd-ink)]">{dropInspection.detected_port}</span>
+                </span>
               </div>
-              <span className="text-xs text-[var(--dd-muted)] tabular-nums">
-                {dropInspection.file_count} files on port{" "}
-                <span className="font-mono text-[var(--dd-ink)]">{dropInspection.detected_port}</span>
-              </span>
+
+              {!dropInspection.has_dockerfile && dropInspection.framework === "docker" && (
+                <div className="surface-well p-3.5 border-[var(--dd-amber)]/40 space-y-2.5 text-xs">
+                  {(dropInspection.sub_apps?.length ?? 0) > 0 ? (
+                    <>
+                      <div className="font-semibold text-[var(--dd-ink)]">
+                        Monorepo / nested project detected — select a sub-app Root Directory to deploy:
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {dropInspection.sub_apps!.map((sub) => {
+                          const selected = rootDir.trim() === sub.path;
+                          return (
+                            <Button
+                              key={sub.path}
+                              size="sm"
+                              variant={selected ? "primary" : "secondary"}
+                              onClick={() => {
+                                setRootDir(sub.path);
+                                setFramework(sub.framework);
+                                setRoutes((prev) =>
+                                  prev.map((r, i) =>
+                                    i === 0 ? { ...r, internal_port: sub.detected_port } : r
+                                  )
+                                );
+                              }}
+                            >
+                              <span className="font-mono">{sub.path}/</span>
+                              <span className="opacity-80">· {sub.framework_label}</span>
+                            </Button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-[var(--dd-muted)]">
+                        Or add a root <code className="font-mono">Dockerfile</code> to build the full workspace together.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="font-semibold text-[var(--dd-crimson)]">
+                        No Dockerfile or supported framework manifest found at the bundle root.
+                      </div>
+                      {(dropInspection.top_level_entries?.length ?? 0) > 0 && (
+                        <div className="font-mono text-[11px] text-[var(--dd-muted)] break-all">
+                          Root entries: {dropInspection.top_level_entries!.join(", ")}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </Frame>
@@ -824,7 +908,8 @@ export function NewProjectPage({ onProjectCreated }: { onProjectCreated: () => v
                       <option value="vite">Vite SPA</option>
                       <option value="node">Node.js</option>
                       <option value="rust">Rust</option>
-                      <option value="laravel">Laravel / PHP</option>
+                      <option value="laravel">Laravel</option>
+                      <option value="php">PHP</option>
                       <option value="python">Python</option>
                       <option value="go">Go</option>
                       <option value="static">Static HTML</option>

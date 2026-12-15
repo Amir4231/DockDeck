@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
 use tar::Archive;
 use zip::ZipArchive;
 
@@ -13,6 +14,22 @@ use crate::services::framework_detect::{
 
 const MAX_ARCHIVE_FILES: usize = 15_000;
 const MAX_EXTRACTED_BYTES: u64 = 250 * 1024 * 1024;
+const IGNORED_SUBAPP_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "vendor",
+    "venv",
+    "__pycache__",
+    "firmware",
+    "docs",
+    "deploy",
+    "migrations",
+    "scripts",
+    "tests",
+];
 
 #[derive(Debug, Clone)]
 pub struct ExtractedArchiveInfo {
@@ -20,16 +37,29 @@ pub struct ExtractedArchiveInfo {
     pub total_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedSubApp {
+    pub path: String,
+    pub framework: String,
+    pub framework_label: String,
+    pub has_dockerfile: bool,
+    pub detected_port: u16,
+    pub package_manager: String,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct LocalInspection {
     pub framework: DetectedFramework,
     pub has_dockerfile: bool,
+    pub dockerfile_name: Option<String>,
     pub has_compose_yml: bool,
     pub detected_port: u16,
     pub env_example_keys: Vec<String>,
     pub package_manager: String,
     pub file_count: usize,
+    pub sub_apps: Vec<DetectedSubApp>,
+    pub top_level_entries: Vec<String>,
 }
 
 /// Safely extracts a `.tar.gz`, `.zip`, or `.tar` archive into `dest_dir`, clearing any prior
@@ -82,9 +112,16 @@ pub fn extract_archive_bytes(bytes: &[u8], dest_dir: &Path) -> Result<ExtractedA
         bail!("Archive did not contain any extractable files");
     }
 
-    // Check if staging directory has exactly 1 subdirectory and 0 regular files (e.g. GitHub
-    // `owner-repo-sha/` tarball wrapper or Finder/Explorer zipped folder) and unwrap it.
-    let source_root = detect_single_wrapper_dir(&stage_dir).unwrap_or_else(|| stage_dir.clone());
+    // Check if staging directory has nested single wrapper directories (up to 3 levels, e.g.
+    // `export/owner-repo-sha/` or Finder/Explorer zipped folder) and unwrap them.
+    let mut source_root = stage_dir.clone();
+    for _ in 0..3 {
+        if let Some(inner) = detect_single_wrapper_dir(&source_root) {
+            source_root = inner;
+        } else {
+            break;
+        }
+    }
 
     if dest_dir.exists() {
         fs::remove_dir_all(dest_dir)
@@ -263,7 +300,12 @@ fn sanitize_archive_path(path: &Path) -> Result<Option<PathBuf>> {
             Component::CurDir => {}
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
-                if s == "__MACOSX" || s == ".DS_Store" || s == "Thumbs.db" {
+                if s == "__MACOSX"
+                    || s == ".DS_Store"
+                    || s == "Thumbs.db"
+                    || s.eq_ignore_ascii_case("desktop.ini")
+                    || s.starts_with("._")
+                {
                     return Ok(None);
                 }
                 clean.push(part);
@@ -276,32 +318,69 @@ fn sanitize_archive_path(path: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(clean))
 }
 
-/// Inspects an extracted local source directory for framework, Dockerfile, port, package manager,
-/// and `.env.example` keys.
-pub fn inspect_local_dir(dir: &Path) -> Result<LocalInspection> {
+struct ShallowInspection {
+    framework: DetectedFramework,
+    has_dockerfile: bool,
+    dockerfile_name: Option<String>,
+    has_compose_yml: bool,
+    detected_port: u16,
+    env_example_keys: Vec<String>,
+    package_manager: String,
+    file_count: usize,
+    top_level_entries: Vec<String>,
+    subdirs: Vec<String>,
+}
+
+fn inspect_single_dir(dir: &Path) -> ShallowInspection {
     let mut file_names = Vec::new();
+    let mut top_level_entries = Vec::new();
+    let mut subdirs = Vec::new();
     let mut file_count = 0usize;
 
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            if is_dir {
+                top_level_entries.push(format!("{}/", name));
+                subdirs.push(name.clone());
+            } else {
+                top_level_entries.push(name.clone());
+            }
             file_names.push(name);
             file_count += 1;
         }
     }
 
-    let has = |name: &str| file_names.iter().any(|f| f.eq_ignore_ascii_case(name));
-    let has_dockerfile = has("Dockerfile");
+    top_level_entries.sort_by_key(|s| s.to_ascii_lowercase());
+    top_level_entries.truncate(20);
+    subdirs.sort_by_key(|s| s.to_ascii_lowercase());
+
+    let find_ci = |target: &str| -> Option<String> {
+        file_names
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(target))
+            .cloned()
+    };
+    let has = |name: &str| find_ci(name).is_some();
+
+    let dockerfile_name = find_ci("Dockerfile");
+    let has_dockerfile = dockerfile_name.is_some();
     let has_compose_yml = has("compose.yml")
         || has("compose.yaml")
         || has("docker-compose.yml")
         || has("docker-compose.yaml");
 
-    let package_json = fs::read_to_string(dir.join("package.json")).ok();
-    let dockerfile_text = fs::read_to_string(dir.join("Dockerfile")).ok();
-    let env_example = fs::read_to_string(dir.join(".env.example"))
-        .ok()
-        .or_else(|| fs::read_to_string(dir.join(".env.sample")).ok());
+    let package_json = find_ci("package.json")
+        .and_then(|name| fs::read_to_string(dir.join(name)).ok());
+    let dockerfile_text = dockerfile_name
+        .as_ref()
+        .and_then(|name| fs::read_to_string(dir.join(name)).ok());
+    let env_example = find_ci(".env.example")
+        .and_then(|name| fs::read_to_string(dir.join(name)).ok())
+        .or_else(|| {
+            find_ci(".env.sample").and_then(|name| fs::read_to_string(dir.join(name)).ok())
+        });
 
     let framework = detect_framework(&file_names, package_json.as_deref());
     let detected_port = dockerfile_text
@@ -324,14 +403,56 @@ pub fn inspect_local_dir(dir: &Path) -> Result<LocalInspection> {
         "npm".to_string()
     };
 
-    Ok(LocalInspection {
+    ShallowInspection {
         framework,
         has_dockerfile,
+        dockerfile_name,
         has_compose_yml,
         detected_port,
         env_example_keys,
         package_manager,
         file_count,
+        top_level_entries,
+        subdirs,
+    }
+}
+
+/// Inspects an extracted local source directory for framework, Dockerfile, port, package manager,
+/// `.env.example` keys, and immediate deployable sub-apps.
+pub fn inspect_local_dir(dir: &Path) -> Result<LocalInspection> {
+    let root = inspect_single_dir(dir);
+
+    let mut sub_apps = Vec::new();
+    for sub in &root.subdirs {
+        let lower = sub.to_ascii_lowercase();
+        if sub.starts_with('.') || IGNORED_SUBAPP_DIRS.contains(&lower.as_str()) {
+            continue;
+        }
+        let child = inspect_single_dir(&dir.join(sub));
+        if child.has_dockerfile || child.framework != DetectedFramework::Docker {
+            sub_apps.push(DetectedSubApp {
+                path: sub.clone(),
+                framework: child.framework.key().to_string(),
+                framework_label: child.framework.label().to_string(),
+                has_dockerfile: child.has_dockerfile,
+                detected_port: child.detected_port,
+                package_manager: child.package_manager,
+            });
+        }
+    }
+    sub_apps.sort_by(|a, b| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()));
+
+    Ok(LocalInspection {
+        framework: root.framework,
+        has_dockerfile: root.has_dockerfile,
+        dockerfile_name: root.dockerfile_name,
+        has_compose_yml: root.has_compose_yml,
+        detected_port: root.detected_port,
+        env_example_keys: root.env_example_keys,
+        package_manager: root.package_manager,
+        file_count: root.file_count,
+        sub_apps,
+        top_level_entries: root.top_level_entries,
     })
 }
 
@@ -423,5 +544,39 @@ mod tests {
             sanitize_archive_path(Path::new("__MACOSX/._foo")).unwrap(),
             None
         );
+        assert_eq!(
+            sanitize_archive_path(Path::new("project/desktop.ini")).unwrap(),
+            None
+        );
+        assert_eq!(
+            sanitize_archive_path(Path::new("project/._package.json")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn test_inspect_monorepo_detects_sub_apps() {
+        let root = temp_test_dir("monorepo");
+        fs::create_dir_all(root.join("backend")).unwrap();
+        fs::create_dir_all(root.join("frontend")).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("backend/Cargo.toml"), "[package]\nname=\"api\"\n").unwrap();
+        fs::write(
+            root.join("frontend/package.json"),
+            r#"{"name":"web","devDependencies":{"vite":"6.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("docs/index.html"), "<p>docs</p>").unwrap();
+
+        let insp = inspect_local_dir(&root).unwrap();
+        assert_eq!(insp.framework, DetectedFramework::Docker);
+        assert!(!insp.has_dockerfile);
+        assert_eq!(insp.sub_apps.len(), 2);
+        assert_eq!(insp.sub_apps[0].path, "backend");
+        assert_eq!(insp.sub_apps[0].framework, "rust");
+        assert_eq!(insp.sub_apps[1].path, "frontend");
+        assert_eq!(insp.sub_apps[1].framework, "vite");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

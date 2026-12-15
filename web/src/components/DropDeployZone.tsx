@@ -119,12 +119,20 @@ export function DropDeployZone({
               <code>target</code>, then builds on-host with BuildKit cache.
             </p>
             {lastPacked && (
-              <div className="pt-1 text-xs font-medium text-[var(--dd-teal)] tabular-nums">
-                Ready: <span className="font-mono">{lastPacked.filename}</span> —{" "}
-                {lastPacked.isArchivePassthrough
-                  ? "archive passthrough"
-                  : `${lastPacked.fileCount} files (${lastPacked.skippedCount} ignored)`}{" "}
-                ({(lastPacked.blob.size / 1024).toFixed(1)} KB compressed)
+              <div className="pt-1 space-y-1">
+                <div className="text-xs font-medium text-[var(--dd-teal)] tabular-nums">
+                  Ready: <span className="font-mono">{lastPacked.filename}</span> —{" "}
+                  {lastPacked.isArchivePassthrough
+                    ? "archive passthrough"
+                    : `${lastPacked.fileCount} files (${lastPacked.skippedCount} ignored)`}{" "}
+                  ({(lastPacked.blob.size / 1024).toFixed(1)} KB compressed)
+                </div>
+                {lastPacked.subAppHints && lastPacked.subAppHints.length > 0 && (
+                  <div className="text-[11px] text-[var(--dd-amber)]">
+                    Nested folders detected:{" "}
+                    {lastPacked.subAppHints.map((h) => `${h.path}/ (${h.label})`).join(", ")}
+                  </div>
+                )}
               </div>
             )}
           </div>
