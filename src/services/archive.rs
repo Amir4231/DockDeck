@@ -428,7 +428,8 @@ pub fn inspect_local_dir(dir: &Path) -> Result<LocalInspection> {
         if sub.starts_with('.') || IGNORED_SUBAPP_DIRS.contains(&lower.as_str()) {
             continue;
         }
-        let child = inspect_single_dir(&dir.join(sub));
+        let child_dir = dir.join(sub);
+        let child = inspect_single_dir(&child_dir);
         if child.has_dockerfile || child.framework != DetectedFramework::Docker {
             sub_apps.push(DetectedSubApp {
                 path: sub.clone(),
@@ -438,6 +439,25 @@ pub fn inspect_local_dir(dir: &Path) -> Result<LocalInspection> {
                 detected_port: child.detected_port,
                 package_manager: child.package_manager,
             });
+        } else {
+            // Check one level deeper for monorepo layouts like apps/*, services/*, packages/*.
+            for nested in &child.subdirs {
+                let nested_lower = nested.to_ascii_lowercase();
+                if nested.starts_with('.') || IGNORED_SUBAPP_DIRS.contains(&nested_lower.as_str()) {
+                    continue;
+                }
+                let grandchild = inspect_single_dir(&child_dir.join(nested));
+                if grandchild.has_dockerfile || grandchild.framework != DetectedFramework::Docker {
+                    sub_apps.push(DetectedSubApp {
+                        path: format!("{}/{}", sub, nested),
+                        framework: grandchild.framework.key().to_string(),
+                        framework_label: grandchild.framework.label().to_string(),
+                        has_dockerfile: grandchild.has_dockerfile,
+                        detected_port: grandchild.detected_port,
+                        package_manager: grandchild.package_manager,
+                    });
+                }
+            }
         }
     }
     sub_apps.sort_by(|a, b| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()));
@@ -576,6 +596,39 @@ mod tests {
         assert_eq!(insp.sub_apps[0].framework, "rust");
         assert_eq!(insp.sub_apps[1].path, "frontend");
         assert_eq!(insp.sub_apps[1].framework, "vite");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_inspect_nested_monorepo_with_compose() {
+        let root = temp_test_dir("nested_monorepo");
+        fs::create_dir_all(root.join("apps/web")).unwrap();
+        fs::create_dir_all(root.join("services/worker")).unwrap();
+        fs::create_dir_all(root.join("docs/superpowers")).unwrap();
+        fs::write(root.join("docker-compose.yml"), "services:\n  web: {}\n").unwrap();
+        fs::write(
+            root.join("apps/web/package.json"),
+            r#"{"name":"web","dependencies":{"next":"15.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("apps/web/Dockerfile"), "FROM node:22-alpine\nEXPOSE 3000\n").unwrap();
+        fs::write(root.join("services/worker/requirements.txt"), "fastapi\n").unwrap();
+        fs::write(root.join("services/worker/Dockerfile"), "FROM python:3.11-slim\n").unwrap();
+        fs::write(root.join("docs/superpowers/index.html"), "<p>doc</p>").unwrap();
+
+        let insp = inspect_local_dir(&root).unwrap();
+        assert_eq!(insp.framework, DetectedFramework::Docker);
+        assert!(!insp.has_dockerfile);
+        assert!(insp.has_compose_yml);
+        assert_eq!(insp.sub_apps.len(), 2);
+        assert_eq!(insp.sub_apps[0].path, "apps/web");
+        assert_eq!(insp.sub_apps[0].framework, "nextjs");
+        assert!(insp.sub_apps[0].has_dockerfile);
+        assert_eq!(insp.sub_apps[0].detected_port, 3000);
+        assert_eq!(insp.sub_apps[1].path, "services/worker");
+        assert_eq!(insp.sub_apps[1].framework, "python");
+        assert!(insp.sub_apps[1].has_dockerfile);
 
         let _ = fs::remove_dir_all(&root);
     }

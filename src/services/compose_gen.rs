@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::path::Path;
+
+use regex::Regex;
 
 use crate::error::{AppError, AppResult};
 use crate::models::ProjectRoute;
@@ -132,6 +135,231 @@ pub fn generate_simple_compose(
     Ok(yaml)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeServiceInfo {
+    pub name: String,
+    pub has_ports: bool,
+}
+
+/// Returns the first standard Docker Compose filename found at the root of `dir`.
+pub fn find_compose_file(dir: &Path) -> Option<String> {
+    const CANDIDATES: &[&str] = &[
+        "compose.yml",
+        "compose.yaml",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+    ];
+    for candidate in CANDIDATES {
+        if dir.join(candidate).is_file() {
+            return Some((*candidate).to_string());
+        }
+    }
+    None
+}
+
+/// Parses top-level service definitions under `services:` from a Docker Compose YAML file.
+pub fn parse_compose_services(yaml: &str) -> Vec<ComposeServiceInfo> {
+    let mut services = Vec::new();
+    let mut in_services = false;
+    let mut service_indent: Option<usize> = None;
+
+    for raw_line in yaml.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+
+        if !in_services {
+            if indent == 0 && trimmed.starts_with("services:") {
+                in_services = true;
+            }
+            continue;
+        }
+
+        // Left the top-level `services:` section.
+        if indent == 0 {
+            break;
+        }
+
+        if let Some(svc_ind) = service_indent {
+            if indent == svc_ind {
+                if let Some(name) = parse_yaml_map_key(trimmed) {
+                    services.push(ComposeServiceInfo {
+                        name,
+                        has_ports: false,
+                    });
+                }
+            } else if indent > svc_ind {
+                if trimmed.starts_with("ports:") {
+                    if let Some(last) = services.last_mut() {
+                        last.has_ports = true;
+                    }
+                }
+            }
+        } else if let Some(name) = parse_yaml_map_key(trimmed) {
+            service_indent = Some(indent);
+            services.push(ComposeServiceInfo {
+                name,
+                has_ports: false,
+            });
+        }
+    }
+
+    services
+}
+
+fn parse_yaml_map_key(trimmed: &str) -> Option<String> {
+    let (key, _) = trimmed.split_once(':')?;
+    let clean = key.trim().trim_matches('"').trim_matches('\'');
+    if clean.is_empty() || clean.starts_with('-') {
+        return None;
+    }
+    if clean
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        Some(clean.to_string())
+    } else {
+        None
+    }
+}
+
+/// Picks the best service to attach Traefik routes to in a multi-service Compose stack.
+pub fn pick_routed_service(
+    services: &[ComposeServiceInfo],
+    preferred_names: &[&str],
+) -> Option<String> {
+    for pref in preferred_names {
+        let p = pref.trim();
+        if !p.is_empty() {
+            if let Some(svc) = services.iter().find(|s| s.name.eq_ignore_ascii_case(p)) {
+                return Some(svc.name.clone());
+            }
+        }
+    }
+
+    const COMMON_WEB: &[&str] = &["web", "app", "frontend", "api", "server", "client", "ui"];
+    for candidate in COMMON_WEB {
+        if let Some(svc) = services
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(candidate))
+        {
+            return Some(svc.name.clone());
+        }
+    }
+
+    if let Some(svc) = services.iter().find(|s| s.has_ports) {
+        return Some(svc.name.clone());
+    }
+
+    services.first().map(|s| s.name.clone())
+}
+
+/// Extracts unique required environment variable names using Compose `${VAR:?...}` syntax.
+pub fn extract_required_compose_env_vars(yaml: &str) -> Vec<String> {
+    let Ok(re) = Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*):\?[^}]*\}") else {
+        return Vec::new();
+    };
+    let mut vars = Vec::new();
+    for cap in re.captures_iter(yaml) {
+        let name = cap[1].to_string();
+        if !vars.contains(&name) {
+            vars.push(name);
+        }
+    }
+    vars
+}
+
+/// Generates a `compose.dockdeck.override.yml` that labels all services for DockDeck management
+/// and attaches the routed service to the external Traefik proxy network with router labels.
+pub fn generate_compose_override(
+    slug: &str,
+    base_domain: &str,
+    services: &[ComposeServiceInfo],
+    routed_service: Option<&str>,
+    routes: &[ProjectRoute],
+    limits: &ResourceLimits,
+) -> AppResult<String> {
+    validate_slug(slug)?;
+    if !routes.is_empty() {
+        validate_base_domain(base_domain)?;
+    }
+
+    let domain = base_domain.trim().to_ascii_lowercase();
+    let net_name = if limits.proxy_network.trim().is_empty() {
+        "proxy"
+    } else {
+        limits.proxy_network.trim()
+    };
+    let entrypoint = if limits.traefik_entrypoint.trim().is_empty() {
+        "web"
+    } else {
+        limits.traefik_entrypoint.trim()
+    };
+
+    let mut yaml = String::new();
+    yaml.push_str("# Managed by DockDeck — Compose stack routing & project label override.\n");
+    yaml.push_str("services:\n");
+
+    let has_literal_root = routes
+        .iter()
+        .any(|r| normalize_subdomain(&r.subdomain) == "root");
+
+    for svc in services {
+        yaml.push_str(&format!("  {}:\n", svc.name));
+        let is_routed = routed_service.is_some_and(|r| r == svc.name) && !routes.is_empty();
+        if is_routed {
+            yaml.push_str("    networks:\n");
+            yaml.push_str("      - default\n");
+            yaml.push_str(&format!("      - {}\n", net_name));
+        }
+        yaml.push_str("    labels:\n");
+        yaml.push_str(&format!("      - \"dockdeck.project={}\"\n", slug));
+        if is_routed {
+            yaml.push_str("      - \"traefik.enable=true\"\n");
+            yaml.push_str(&format!("      - \"traefik.docker.network={}\"\n", net_name));
+            for route in routes {
+                validate_subdomain(&route.subdomain)?;
+                validate_port(route.internal_port)?;
+                let sub = normalize_subdomain(&route.subdomain);
+                let router_id = if sub.is_empty() {
+                    if has_literal_root {
+                        format!("{}-apex-root", slug)
+                    } else {
+                        format!("{}-root", slug)
+                    }
+                } else {
+                    format!("{}-{}", slug, sub)
+                };
+                let fqdn = format_route_fqdn(&sub, &domain);
+                yaml.push_str(&format!(
+                    "      - \"traefik.http.routers.{router_id}.rule=Host(`{fqdn}`)\"\n"
+                ));
+                yaml.push_str(&format!(
+                    "      - \"traefik.http.routers.{router_id}.entrypoints={entrypoint}\"\n"
+                ));
+                yaml.push_str(&format!(
+                    "      - \"traefik.http.routers.{router_id}.service={router_id}\"\n"
+                ));
+                yaml.push_str(&format!(
+                    "      - \"traefik.http.services.{router_id}.loadbalancer.server.port={}\"\n",
+                    route.internal_port
+                ));
+            }
+        }
+    }
+
+    if routed_service.is_some() && !routes.is_empty() {
+        yaml.push_str("\nnetworks:\n");
+        yaml.push_str(&format!("  {}:\n", net_name));
+        yaml.push_str("    external: true\n");
+    }
+
+    Ok(yaml)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +424,70 @@ mod tests {
         let unlimited = generate_simple_compose("kitarai", "amirdevs.org", &routes, &none).unwrap();
         assert!(!unlimited.contains("mem_limit:"));
         assert!(!unlimited.contains("cpus:"));
+    }
+
+    #[test]
+    fn test_parse_compose_services_and_override_clipforge_style() {
+        let compose = r#"
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+  web:
+    build:
+      context: ./apps/web
+    ports:
+      - "3000:3000"
+    environment:
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Set INTERNAL_API_SECRET in .env}
+  worker:
+    build:
+      context: ./services/worker
+    environment:
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Set INTERNAL_API_SECRET in .env}
+
+volumes:
+  clipforge_pg:
+"#;
+        let svcs = parse_compose_services(compose);
+        let names: Vec<&str> = svcs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["db", "redis", "web", "worker"]);
+        assert!(svcs[2].has_ports);
+        assert!(!svcs[0].has_ports);
+
+        let routed = pick_routed_service(&svcs, &["app"]);
+        assert_eq!(routed.as_deref(), Some("web"));
+
+        let required = extract_required_compose_env_vars(compose);
+        assert_eq!(required, vec!["INTERNAL_API_SECRET".to_string()]);
+
+        let routes = vec![sample_route("clip", "app", 3000)];
+        let override_yml = generate_compose_override(
+            "clipforge",
+            "amirdevs.org",
+            &svcs,
+            routed.as_deref(),
+            &routes,
+            &ResourceLimits::default(),
+        )
+        .unwrap();
+
+        assert!(override_yml.contains("dockdeck.project=clipforge"));
+        assert!(override_yml.contains("traefik.http.routers.clipforge-clip.rule=Host(`clip.amirdevs.org`)"));
+        assert!(override_yml.contains("traefik.http.services.clipforge-clip.loadbalancer.server.port=3000"));
+        assert!(override_yml.contains("external: true"));
+        // Only web joins default + proxy; db stays internal.
+        let web_section = override_yml.split("  web:\n").nth(1).unwrap();
+        assert!(web_section.contains("      - default\n      - proxy\n"));
+        let db_section = override_yml
+            .split("  db:\n")
+            .nth(1)
+            .unwrap()
+            .split("  redis:\n")
+            .next()
+            .unwrap();
+        assert!(!db_section.contains("traefik.enable=true"));
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -15,7 +15,11 @@ use crate::error::AppResult;
 use crate::models::{EnvVarRow, Project, ProjectRoute};
 use crate::services::activity::record_activity;
 use crate::services::archive::{extract_archive_bytes, inspect_local_dir};
-use crate::services::compose_gen::{ResourceLimits, generate_simple_compose};
+use crate::services::compose_gen::{
+    ResourceLimits, extract_required_compose_env_vars, find_compose_file,
+    generate_compose_override, generate_simple_compose, parse_compose_services,
+    pick_routed_service,
+};
 use crate::services::crypto::CryptoService;
 use crate::services::docker::DockerService;
 use crate::services::error_translator::translate_deploy_error;
@@ -846,7 +850,26 @@ impl DeployEngine {
             && !inspection.has_dockerfile
             && inspection.framework == DetectedFramework::Docker
         {
-            if inspection.sub_apps.len() == 1 {
+            if inspection.has_compose_yml {
+                if let Some(compose_file) = find_compose_file(&effective_context_dir) {
+                    return self
+                        .run_compose_stack_deploy(
+                            deployment_id,
+                            project,
+                            &effective_context_dir,
+                            &compose_file,
+                            image_tag,
+                            logs,
+                            buf,
+                            cancel,
+                        )
+                        .await;
+                }
+                bail!(
+                    "Docker Compose file detected but could not be read from '{}'",
+                    effective_context_dir.display()
+                );
+            } else if inspection.sub_apps.len() == 1 {
                 let sub = &inspection.sub_apps[0];
                 push_log(
                     logs,
@@ -1005,6 +1028,251 @@ impl DeployEngine {
             cancel,
         )
         .await
+    }
+
+    async fn run_compose_stack_deploy(
+        &self,
+        deployment_id: i64,
+        project: &Project,
+        context_dir: &Path,
+        compose_file: &str,
+        image_tag: &str,
+        logs: &mut String,
+        buf: &Arc<DeployStreamBuffer>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let compose_path = context_dir.join(compose_file);
+        let compose_yaml = fs::read_to_string(&compose_path)
+            .await
+            .with_context(|| format!("Failed to read {}", compose_path.display()))?;
+
+        let services = parse_compose_services(&compose_yaml);
+        if services.is_empty() {
+            bail!(
+                "No services found under `services:` in '{}'",
+                compose_file
+            );
+        }
+
+        let service_list = services
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "--> Multi-service Docker Compose stack detected ({}): {}",
+                compose_file, service_list
+            ),
+        );
+
+        let project_dir = self.apps_dir.join(&project.slug);
+        fs::create_dir_all(&project_dir)
+            .await
+            .with_context(|| format!("Failed to create app directory {}", project_dir.display()))?;
+
+        let base_domain = self
+            .get_setting("base_domain")
+            .await?
+            .unwrap_or_else(|| self.default_base_domain.clone());
+        let proxy_network = self
+            .get_setting("proxy_network")
+            .await?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "proxy".to_string());
+        let traefik_entrypoint = self
+            .get_setting("traefik_entrypoint")
+            .await?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "web".to_string());
+
+        let routes = sqlx::query_as::<_, ProjectRoute>(
+            "SELECT id, project_id, subdomain, container_service, internal_port FROM project_routes WHERE project_id = ?1 ORDER BY id ASC",
+        )
+        .bind(project.id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let preferred: Vec<&str> = routes
+            .iter()
+            .map(|r| r.container_service.as_str())
+            .collect();
+        let routed_service = pick_routed_service(&services, &preferred);
+        if let Some(ref svc) = routed_service {
+            if !routes.is_empty() {
+                push_log(
+                    logs,
+                    buf,
+                    &format!(
+                        "--> Routing public traffic to Compose service '{}' via Traefik ({})",
+                        svc, proxy_network
+                    ),
+                );
+            }
+        }
+
+        if !routes.is_empty() && !self.docker.network_exists(&proxy_network).await {
+            push_log(
+                logs,
+                buf,
+                &format!("--> Creating external Docker network '{}'...", proxy_network),
+            );
+            if let Err(err) = self.docker.create_network(&proxy_network).await {
+                push_log(
+                    logs,
+                    buf,
+                    &format!(
+                        "[WARN] Could not create network '{}': {}",
+                        proxy_network, err
+                    ),
+                );
+            }
+        }
+
+        // Preserve any previously persisted `.env` keys (outside `.src` so re-deploys keep them).
+        let persisted_env_path = project_dir.join(".env");
+        let mut merged_env: BTreeMap<String, String> = BTreeMap::new();
+        if let Ok(existing) = fs::read_to_string(&persisted_env_path).await {
+            for line in existing.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    let key = k.trim();
+                    if !key.is_empty() {
+                        merged_env.insert(key.to_string(), v.to_string());
+                    }
+                }
+            }
+        }
+
+        // Overlay DockDeck encrypted env vars on top.
+        let env_rows = sqlx::query_as::<_, EnvVarRow>(
+            "SELECT id, project_id, key, value_encrypted, is_build_arg FROM env_vars WHERE project_id = ?1 ORDER BY key ASC",
+        )
+        .bind(project.id)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &env_rows {
+            let val = self.crypto.decrypt(&row.value_encrypted)?;
+            merged_env.insert(row.key.clone(), format_env_value(&val));
+        }
+
+        merged_env
+            .entry("IMAGE_TAG".to_string())
+            .or_insert_with(|| format_env_value(image_tag));
+
+        // Auto-generate strong random hex values for missing required `${VAR:?...}` secrets so
+        // 1-click deploys (e.g. ClipForge's INTERNAL_API_SECRET) work immediately.
+        let required_vars = extract_required_compose_env_vars(&compose_yaml);
+        for var in required_vars {
+            let already_set = merged_env
+                .get(&var)
+                .is_some_and(|v| !v.trim().trim_matches('"').is_empty());
+            if already_set {
+                continue;
+            }
+            let upper = var.to_ascii_uppercase();
+            if upper.contains("SECRET")
+                || upper.contains("TOKEN")
+                || upper.contains("PASSWORD")
+                || upper.ends_with("_KEY")
+            {
+                let mut bytes = [0u8; 32];
+                rand::RngCore::fill_bytes(&mut rand::rng(), &mut bytes);
+                let generated = hex::encode(bytes);
+                merged_env.insert(var.clone(), generated);
+                push_log(
+                    logs,
+                    buf,
+                    &format!(
+                        "[AUTO] Generated persistent random secret for required variable '{}'",
+                        var
+                    ),
+                );
+            } else {
+                push_log(
+                    logs,
+                    buf,
+                    &format!(
+                        "[HINT] Required Compose variable '{}' is not set — add it in project Env Vars if deploy fails.",
+                        var
+                    ),
+                );
+            }
+        }
+
+        let mut env_content = String::from("# Managed by DockDeck — Compose stack environment\n");
+        for (k, v) in &merged_env {
+            env_content.push_str(&format!("{}={}\n", k, v));
+        }
+        atomic_write_file(&persisted_env_path, env_content.as_bytes(), true).await?;
+        let context_env_path = context_dir.join(".env");
+        atomic_write_file(&context_env_path, env_content.as_bytes(), true).await?;
+
+        let limits = ResourceLimits {
+            memory_limit_mb: project.memory_limit_mb,
+            cpu_limit: project.cpu_limit.clone(),
+            proxy_network,
+            traefik_entrypoint,
+        };
+        let override_yaml = generate_compose_override(
+            &project.slug,
+            &base_domain,
+            &services,
+            routed_service.as_deref(),
+            &routes,
+            &limits,
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+
+        let override_name = "compose.dockdeck.override.yml";
+        let override_path = context_dir.join(override_name);
+        atomic_write_file(&override_path, override_yaml.as_bytes(), false).await?;
+
+        self.update_stage(deployment_id, "starting", buf, None).await;
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "==> Starting Compose stack ({} + {}) with `docker compose up -d --build --remove-orphans`...",
+                compose_file, override_name
+            ),
+        );
+        let t_start = Instant::now();
+        let (ok, _) = self
+            .docker
+            .run_compose_files_streaming_cancellable(
+                context_dir,
+                &project.slug,
+                &[compose_file, override_name],
+                &["up", "-d", "--build", "--remove-orphans"],
+                Some(cancel),
+                |line| {
+                    push_log(logs, buf, &line);
+                },
+            )
+            .await?;
+
+        if !ok {
+            bail!("Docker Compose stack deploy exited with non-zero status");
+        }
+
+        push_log(
+            logs,
+            buf,
+            &format!(
+                "==> Compose stack '{}' deployed in {:.2}s ({} services)",
+                project.slug,
+                t_start.elapsed().as_secs_f64(),
+                services.len()
+            ),
+        );
+
+        Ok(())
     }
 
     async fn execute_github_pipeline(

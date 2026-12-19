@@ -488,18 +488,41 @@ impl DockerService {
         slug: &str,
         args: &[&str],
         cancel: Option<&CancellationToken>,
+        on_line: F,
+    ) -> Result<(bool, String)>
+    where
+        F: FnMut(String) + Send,
+    {
+        self.run_compose_files_streaming_cancellable(
+            project_dir,
+            slug,
+            &["compose.yml"],
+            args,
+            cancel,
+            on_line,
+        )
+        .await
+    }
+
+    /// Runs a `docker compose` subcommand with one or more `-f` compose files, streaming output.
+    pub async fn run_compose_files_streaming_cancellable<F>(
+        &self,
+        project_dir: &Path,
+        slug: &str,
+        compose_files: &[&str],
+        args: &[&str],
+        cancel: Option<&CancellationToken>,
         mut on_line: F,
     ) -> Result<(bool, String)>
     where
         F: FnMut(String) + Send,
     {
-        let mut child = self
-            .docker_cmd()
-            .arg("compose")
-            .arg("-p")
-            .arg(slug)
-            .arg("-f")
-            .arg("compose.yml")
+        let mut cmd = self.docker_cmd();
+        cmd.arg("compose").arg("-p").arg(slug);
+        for file in compose_files {
+            cmd.arg("-f").arg(file);
+        }
+        let mut child = cmd
             .args(args)
             .current_dir(project_dir)
             .stdout(Stdio::piped())
