@@ -435,13 +435,13 @@ impl DockerService {
         slug: &str,
         args: &[&str],
     ) -> Result<(bool, String)> {
+        let compose_files = resolve_compose_files(project_dir);
         let mut cmd = self.docker_cmd();
-        cmd.arg("compose")
-            .arg("-p")
-            .arg(slug)
-            .arg("-f")
-            .arg("compose.yml")
-            .args(args)
+        cmd.arg("compose").arg("-p").arg(slug);
+        for file in compose_files {
+            cmd.arg("-f").arg(file);
+        }
+        cmd.args(args)
             .current_dir(project_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -493,10 +493,11 @@ impl DockerService {
     where
         F: FnMut(String) + Send,
     {
+        let compose_files = resolve_compose_files(project_dir);
         self.run_compose_files_streaming_cancellable(
             project_dir,
             slug,
-            &["compose.yml"],
+            &compose_files,
             args,
             cancel,
             on_line,
@@ -1020,6 +1021,59 @@ impl DockerService {
             .context("Failed to remove container")
     }
 
+    pub async fn tail_container_logs(&self, container_id: &str, lines: usize) -> Vec<String> {
+        let Some(ref client) = self.client else {
+            return Vec::new();
+        };
+
+        let opts = LogsOptions::<String> {
+            follow: false,
+            stdout: true,
+            stderr: true,
+            tail: lines.to_string(),
+            timestamps: false,
+            ..Default::default()
+        };
+
+        let mut stream = client.logs(container_id, Some(opts));
+        let mut out = Vec::new();
+        let deadline = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                _ = &mut deadline => break,
+                item = stream.next() => {
+                    match item {
+                        Some(Ok(LogOutput::StdOut { message }))
+                        | Some(Ok(LogOutput::Console { message }))
+                        | Some(Ok(LogOutput::StdIn { message })) => {
+                            let text = String::from_utf8_lossy(&message);
+                            for line in text.lines() {
+                                let trimmed = line.trim_end();
+                                if !trimmed.is_empty() {
+                                    out.push(trimmed.to_string());
+                                }
+                            }
+                        }
+                        Some(Ok(LogOutput::StdErr { message })) => {
+                            let text = String::from_utf8_lossy(&message);
+                            for line in text.lines() {
+                                let trimmed = line.trim_end();
+                                if !trimmed.is_empty() {
+                                    out.push(format!("[stderr] {}", trimmed));
+                                }
+                            }
+                        }
+                        Some(Err(_)) | None => break,
+                    }
+                }
+            }
+        }
+
+        out
+    }
+
     /// Polls Bollard `inspect_container` until every container ID is running (and healthy if a
     /// Docker `HEALTHCHECK` is defined) and remains stable for a short 1.2s window.
     pub async fn wait_containers_ready(
@@ -1073,10 +1127,17 @@ impl DockerService {
                         .map(|h| h.to_string().to_ascii_lowercase())
                         .unwrap_or_default();
                     if hstatus == "unhealthy" {
-                        bail!(
-                            "Container {} reported unhealthy status",
-                            &cid[..12.min(cid.len())]
-                        );
+                        let detail = format_last_health_log(health);
+                        let short_id = &cid[..12.min(cid.len())];
+                        if detail.is_empty() {
+                            bail!("Container {} reported unhealthy status", short_id);
+                        } else {
+                            bail!(
+                                "Container {} reported unhealthy status ({})",
+                                short_id,
+                                detail
+                            );
+                        }
                     }
                     if hstatus != "healthy" {
                         all_ready = false;
@@ -1152,9 +1213,83 @@ impl DockerService {
     }
 }
 
+fn resolve_compose_files(project_dir: &Path) -> Vec<&'static str> {
+    if project_dir.join("compose.override.yml").is_file() {
+        vec!["compose.yml", "compose.override.yml"]
+    } else if project_dir.join("compose.override.yaml").is_file() {
+        vec!["compose.yml", "compose.override.yaml"]
+    } else {
+        vec!["compose.yml"]
+    }
+}
+
+fn format_last_health_log(health: &bollard::models::Health) -> String {
+    let Some(last) = health.log.as_ref().and_then(|entries| entries.last()) else {
+        return String::new();
+    };
+    let exit_code = last.exit_code.unwrap_or(-1);
+    let output = last
+        .output
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let mut clipped = output;
+    if clipped.len() > 240 {
+        clipped.truncate(240);
+        clipped.push_str("...");
+    }
+    if clipped.is_empty() {
+        format!("exit {}", exit_code)
+    } else {
+        format!("exit {}: {}", exit_code, clipped)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_resolve_compose_files_includes_override() {
+        let dir = std::env::temp_dir().join(format!(
+            "dockdeck-compose-override-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(resolve_compose_files(&dir), vec!["compose.yml"]);
+
+        std::fs::write(dir.join("compose.override.yml"), "services:\n").unwrap();
+        assert_eq!(
+            resolve_compose_files(&dir),
+            vec!["compose.yml", "compose.override.yml"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_format_last_health_log() {
+        let health = bollard::models::Health {
+            status: None,
+            failing_streak: Some(3),
+            log: Some(vec![bollard::models::HealthcheckResult {
+                start: None,
+                end: None,
+                exit_code: Some(1),
+                output: Some("curl: (7) Failed to connect to 127.0.0.1 port 8080\n".to_string()),
+            }]),
+        };
+        assert_eq!(
+            format_last_health_log(&health),
+            "exit 1: curl: (7) Failed to connect to 127.0.0.1 port 8080"
+        );
+    }
 
     #[test]
     fn test_docker_cmd_sets_and_creates_custom_config_dir() {

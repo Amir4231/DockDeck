@@ -1894,6 +1894,18 @@ impl DeployEngine {
                         &format!("[ROLLBACK] New slot failed healthcheck ({}); keeping previous live container.", err),
                     );
                     for nid in &new_ids {
+                        let short_id = &nid[..12.min(nid.len())];
+                        let tail = self.docker.tail_container_logs(nid, 30).await;
+                        if !tail.is_empty() {
+                            push_log(
+                                logs,
+                                buf,
+                                &format!("[ROLLBACK] Last {} log line(s) from {}:", tail.len(), short_id),
+                            );
+                            for line in tail {
+                                push_log(logs, buf, &format!("[{}] {}", short_id, line));
+                            }
+                        }
                         let _ = self.docker.remove_container_force(nid).await;
                     }
                     return Err(err);
