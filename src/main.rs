@@ -71,6 +71,9 @@ async fn main() -> anyhow::Result<()> {
         state.system_control.clone(),
     );
 
+    // Spawn per-container Storage Watcher (capacity %, flood detection, auto-stop, Hermes webhook)
+    services::storage_watcher::spawn_storage_watcher(state.storage_watcher.clone());
+
     let app = routes::build_router(state);
 
     let listener = TcpListener::bind(&bind_addr)

@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod agent;
 pub mod api;
 pub mod auth;
 pub mod containers;
@@ -6,6 +7,7 @@ pub mod databases;
 pub mod github;
 pub mod projects_api;
 pub mod settings;
+pub mod storage;
 pub mod system;
 pub mod telemetry;
 pub mod terminal;
@@ -165,6 +167,26 @@ pub fn build_router(state: AppState) -> Router {
         // Telemetry, Activity & Settings
         .route("/api/v1/health", get(system::health))
         .route("/api/v1/telemetry", get(telemetry::get_telemetry))
+        // Storage Watcher
+        .route("/api/v1/storage", get(storage::get_overview))
+        .route("/api/v1/storage/scan", post(storage::scan_now))
+        .route("/api/v1/storage/config", put(storage::update_config))
+        .route(
+            "/api/v1/storage/policies/{container_name}",
+            put(storage::update_policy),
+        )
+        .route(
+            "/api/v1/storage/containers/{container_name}/history",
+            get(storage::get_container_history),
+        )
+        .route(
+            "/api/v1/storage/incidents/{id}/acknowledge",
+            post(storage::acknowledge_incident),
+        )
+        .route(
+            "/api/v1/storage/incidents/{id}/resolve",
+            post(storage::resolve_incident),
+        )
         // System Control
         .route("/api/v1/system/overview", get(system::get_overview))
         .route("/api/v1/system/update/status", get(system::get_update_status))
@@ -233,6 +255,22 @@ pub fn build_router(state: AppState) -> Router {
             post(settings::create_network),
         )
         .route("/api/v1/settings/preflight", post(settings::preflight))
+        .route(
+            "/api/v1/settings/alerts",
+            get(storage::get_alert_settings).put(storage::save_alert_settings),
+        )
+        .route(
+            "/api/v1/settings/alerts/test-webhook",
+            post(storage::test_alert_webhook),
+        )
+        .route(
+            "/api/v1/settings/agent-token/rotate",
+            post(storage::rotate_agent_token),
+        )
+        .route(
+            "/api/v1/settings/agent-token",
+            delete(storage::revoke_agent_token),
+        )
         // Webhooks & SSE Streams
         .route("/api/hooks/deploy/{slug}", post(api::webhook_deploy))
         .route("/api/projects/{slug}/logs/stream", get(api::logs_stream))
@@ -248,6 +286,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));
 
     Router::new()
+        .merge(agent::agent_router(state.clone()))
         .merge(standard_routes)
         .merge(upload_routes)
         .layer(middleware::from_fn_with_state(

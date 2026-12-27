@@ -215,6 +215,36 @@ fn mean_and_stddev(values: &[f64]) -> (f64, f64) {
     (mean, var.sqrt())
 }
 
+pub fn append_storage_anomalies(
+    incidents: &mut Vec<AnomalyIncident>,
+    storage_incidents: &[crate::services::storage_watcher::StorageIncidentRow],
+) {
+    for inc in storage_incidents {
+        if inc.status != "open" {
+            continue;
+        }
+        let is_crit = inc.severity.eq_ignore_ascii_case("critical");
+        incidents.push(AnomalyIncident {
+            id: format!("storage-{}", inc.id),
+            severity: if is_crit {
+                "Critical".into()
+            } else {
+                "Warning".into()
+            },
+            severity_class: if is_crit {
+                "ledger-tag-crimson".into()
+            } else {
+                "ledger-tag-amber".into()
+            },
+            category: "Storage".into(),
+            title: inc.title.clone(),
+            detail: inc.detail.clone(),
+            action_label: Some("Storage".into()),
+            action_href: Some("/storage".into()),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +304,36 @@ mod tests {
         let found = detect_anomalies(&telemetry, &baseline, &containers, &[]);
         assert!(found.iter().any(|i| i.category == "CPU Spike"));
         assert!(found.iter().any(|i| i.category == "Container"));
+    }
+
+    #[test]
+    fn test_storage_incidents_surface_in_anomaly_list() {
+        let mut incidents = Vec::new();
+        let storage = vec![crate::services::storage_watcher::StorageIncidentRow {
+            id: 7,
+            container_name: "media-api".into(),
+            container_id: "abc".into(),
+            project_slug: "media-api".into(),
+            rule_kind: "flood_anomaly".into(),
+            severity: "critical".into(),
+            status: "open".into(),
+            title: "media-api auto-stopped after sudden write spike".into(),
+            detail: "Grew +412 MB in 3 min".into(),
+            total_bytes: 500,
+            limit_bytes: 1000,
+            capacity_percent: 50.0,
+            growth_mb_per_min: 137.0,
+            baseline_mb_per_min: 10.0,
+            action_taken: "auto_stopped".into(),
+            webhook_status: "delivered".into(),
+            last_notified_at: None,
+            created_at: "2026-12-27T04:00:00Z".into(),
+            updated_at: "2026-12-27T04:00:00Z".into(),
+            resolved_at: None,
+        }];
+        append_storage_anomalies(&mut incidents, &storage);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].category, "Storage");
+        assert_eq!(incidents[0].action_href.as_deref(), Some("/storage"));
     }
 }

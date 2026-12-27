@@ -60,7 +60,9 @@ pub async fn get_telemetry(
         .docker
         .list_all_host_containers(&std::collections::HashSet::new())
         .await;
-    let anomalies = detect_anomalies(&full.summary, &samples, &host_containers, &full.thermals);
+    let mut anomalies = detect_anomalies(&full.summary, &samples, &host_containers, &full.thermals);
+    let open_storage = state.storage_watcher.list_incidents(Some("open")).await;
+    crate::services::anomaly::append_storage_anomalies(&mut anomalies, &open_storage);
 
     Ok(Json(TelemetryResponse {
         full,

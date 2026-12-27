@@ -579,6 +579,143 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface StorageWatcherConfig {
+  enabled: boolean;
+  auto_stop_global_enabled: boolean;
+  sample_interval_secs: number;
+  deep_scan_interval_secs: number;
+  default_emergency_stop_percent: number;
+  default_burst_mb_per_min: number;
+  flood_baseline_multiplier: number;
+  flood_min_delta_mb: number;
+  alert_cooldown_mins: number;
+}
+
+export interface StorageIncident {
+  id: number;
+  container_name: string;
+  container_id: string;
+  project_slug: string;
+  rule_kind: string;
+  severity: "warning" | "critical";
+  status: "open" | "acknowledged" | "resolved";
+  title: string;
+  detail: string;
+  total_bytes: number;
+  limit_bytes: number;
+  capacity_percent: number;
+  growth_mb_per_min: number;
+  baseline_mb_per_min: number;
+  action_taken: string;
+  webhook_status: string;
+  last_notified_at: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+}
+
+export interface ContainerStorageItem {
+  container_id: string;
+  container_name: string;
+  project_slug: string;
+  image: string;
+  state: string;
+  is_running: boolean;
+  kind_label: string;
+  writable_bytes: number;
+  volumes_bytes: number;
+  bind_mounts_bytes: number;
+  log_bytes: number;
+  total_bytes: number;
+  limit_bytes: number;
+  limit_is_custom: boolean;
+  capacity_percent: number;
+  growth_mb_per_min: number;
+  baseline_mb_per_min: number;
+  has_shared_mount: boolean;
+  shared_with_protected: boolean;
+  unreadable_bind_mounts: number;
+  is_protected: boolean;
+  protection_reason: string | null;
+  protection_builtin: boolean;
+  auto_stop_enabled: boolean;
+  grace_until: string | null;
+  warn_percent: number;
+  critical_percent: number;
+  emergency_stop_percent: number;
+  burst_mb_per_min: number | null;
+  open_incidents_count: number;
+  status_tag: string;
+}
+
+export interface StorageOverviewResponse {
+  host_total_bytes: number;
+  host_used_bytes: number;
+  host_free_bytes: number;
+  host_used_percent: number;
+  watcher_config: StorageWatcherConfig;
+  docker_connected: boolean;
+  helper_storage_supported: boolean;
+  webhook_configured: boolean;
+  webhook_enabled: boolean;
+  last_scan_at: string | null;
+  last_deep_scan_at: string | null;
+  containers_watched: number;
+  containers_protected: number;
+  active_alerts_count: number;
+  active_critical_count: number;
+  auto_stopped_today: number;
+  containers: ContainerStorageItem[];
+  open_incidents: StorageIncident[];
+}
+
+export interface StorageSamplePoint {
+  recorded_at: string;
+  total_bytes: number;
+  eligible_bytes: number;
+}
+
+export interface ContainerStorageDetail {
+  container: ContainerStorageItem;
+  history: StorageSamplePoint[];
+  incidents: StorageIncident[];
+}
+
+export interface AlertSettingsResponse {
+  webhook_enabled: boolean;
+  webhook_url: string;
+  webhook_secret_set: boolean;
+  agent_token_configured: boolean;
+  agent_token_prefix: string;
+  agent_token_created_at: string;
+  hermes_config_snippet: string;
+  agent_api_guide: string;
+}
+
+export interface AgentTokenRotateResponse {
+  raw_token: string;
+  prefix: string;
+  created_at: string;
+}
+
+export interface WebhookDeliveryResult {
+  ok: boolean;
+  status_code: number | null;
+  message: string;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
 export async function apiUpload<T>(
   url: string,
   body: Blob,

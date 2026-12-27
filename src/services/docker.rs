@@ -104,6 +104,75 @@ pub fn parse_docker_df_lines(stdout: &str) -> DockerDiskSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ContainerMountInfo {
+    pub mount_type: String,
+    pub name: String,
+    pub source: String,
+    pub destination: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContainerStorageRaw {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub project_slug: String,
+    pub state: String,
+    pub is_running: bool,
+    pub labels: HashMap<String, String>,
+    pub writable_bytes: u64,
+    pub log_path: Option<String>,
+    pub mounts: Vec<ContainerMountInfo>,
+}
+
+fn parse_human_bytes(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() || s == "N/A" {
+        return None;
+    }
+    let split_idx = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let num: f64 = s[..split_idx].trim().parse().ok()?;
+    let unit = s[split_idx..].trim().to_ascii_lowercase();
+    let mult = match unit.as_str() {
+        "" | "b" => 1.0,
+        "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        "tb" => 1_000_000_000_000.0,
+        "tib" => 1_099_511_627_776.0,
+        _ => return None,
+    };
+    Some((num * mult).max(0.0).round() as u64)
+}
+
+pub fn parse_docker_volume_df_lines(stdout: &str) -> HashMap<String, u64> {
+    let mut map = HashMap::new();
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some(arr) = v.get("Volumes").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let (Some(name), Some(size_str)) = (
+                    item.get("Name").and_then(|x| x.as_str()),
+                    item.get("Size").and_then(|x| x.as_str()),
+                ) {
+                    if let Some(bytes) = parse_human_bytes(size_str) {
+                        map.insert(name.to_string(), bytes);
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct HostContainerInfo {
     pub id: String,
     pub short_id: String,
@@ -753,6 +822,134 @@ impl DockerService {
         Ok(parse_docker_df_lines(&String::from_utf8_lossy(&output.stdout)))
     }
 
+    pub async fn volume_sizes_map(&self) -> HashMap<String, u64> {
+        let output = tokio::time::timeout(
+            Duration::from_secs(12),
+            self.docker_cmd()
+                .args(["system", "df", "-v", "--format", "{{json .}}"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output(),
+        )
+        .await;
+        match output {
+            Ok(Ok(out)) if out.status.success() => {
+                parse_docker_volume_df_lines(&String::from_utf8_lossy(&out.stdout))
+            }
+            _ => HashMap::new(),
+        }
+    }
+
+    pub async fn inspect_container_basic(
+        &self,
+        name_or_id: &str,
+    ) -> Result<(String, String, String, HashMap<String, String>)> {
+        let client = self.client.as_ref().context("Docker client unavailable")?;
+        let cleaned = name_or_id.trim().trim_start_matches('/');
+        if cleaned.is_empty() {
+            bail!("Container identifier cannot be empty");
+        }
+        let info = client
+            .inspect_container(cleaned, None)
+            .await
+            .with_context(|| format!("Container '{}' not found", cleaned))?;
+        let id = info.id.unwrap_or_else(|| cleaned.to_string());
+        let name = info
+            .name
+            .unwrap_or_else(|| cleaned.to_string())
+            .trim()
+            .trim_start_matches('/')
+            .to_string();
+        let cfg = info.config.unwrap_or_default();
+        let image = cfg.image.unwrap_or_default();
+        let labels = cfg.labels.unwrap_or_default();
+        Ok((id, name, image, labels))
+    }
+
+    pub async fn list_containers_with_sizes(&self) -> Result<Vec<ContainerStorageRaw>> {
+        let client = self.client.as_ref().context("Docker client unavailable")?;
+        let containers = client
+            .list_containers(Some(ListContainersOptions::<String> {
+                all: true,
+                size: true,
+                ..Default::default()
+            }))
+            .await
+            .context("Failed to list Docker containers with sizes")?;
+
+        let mut out = Vec::with_capacity(containers.len());
+        for c in containers {
+            let id = c.id.unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let raw_name = c
+                .names
+                .as_ref()
+                .and_then(|ns| ns.first())
+                .cloned()
+                .unwrap_or_else(|| id.chars().take(12).collect());
+            let name = raw_name.trim().trim_start_matches('/').to_string();
+            let image = c.image.unwrap_or_default();
+            let labels = c.labels.unwrap_or_default();
+            let project_slug = labels
+                .get("dockdeck.project")
+                .or_else(|| labels.get("com.docker.compose.project"))
+                .cloned()
+                .unwrap_or_default();
+            let state = c.state.unwrap_or_else(|| "unknown".to_string());
+            let is_running = state.eq_ignore_ascii_case("running");
+            let writable_bytes = c.size_rw.unwrap_or(0).max(0) as u64;
+
+            let mut log_path = None;
+            let mut mounts = Vec::new();
+            if let Ok(inspected) = client.inspect_container(&id, None).await {
+                log_path = inspected.log_path.filter(|p| !p.trim().is_empty());
+                if let Some(ms) = inspected.mounts {
+                    for m in ms {
+                        let mount_type = m
+                            .typ
+                            .map(|t| format!("{:?}", t).to_ascii_lowercase())
+                            .unwrap_or_else(|| "unknown".to_string());
+                        mounts.push(ContainerMountInfo {
+                            mount_type,
+                            name: m.name.unwrap_or_default(),
+                            source: m.source.unwrap_or_default(),
+                            destination: m.destination.unwrap_or_default(),
+                        });
+                    }
+                }
+            } else if let Some(ms) = c.mounts {
+                for m in ms {
+                    let mount_type = m
+                        .typ
+                        .map(|t| format!("{:?}", t).to_ascii_lowercase())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    mounts.push(ContainerMountInfo {
+                        mount_type,
+                        name: m.name.unwrap_or_default(),
+                        source: m.source.unwrap_or_default(),
+                        destination: m.destination.unwrap_or_default(),
+                    });
+                }
+            }
+
+            out.push(ContainerStorageRaw {
+                id,
+                name,
+                image,
+                project_slug,
+                state,
+                is_running,
+                labels,
+                writable_bytes,
+                log_path,
+                mounts,
+            });
+        }
+        Ok(out)
+    }
+
     /// Runs `docker system prune -f` (explicitly preserving named volumes) plus `docker builder prune -f`.
     pub async fn safe_system_prune(&self) -> Result<String> {
         let sys_out = self
@@ -1289,6 +1486,16 @@ mod tests {
             format_last_health_log(&health),
             "exit 1: curl: (7) Failed to connect to 127.0.0.1 port 8080"
         );
+    }
+
+    #[test]
+    fn test_parse_docker_volume_df_lines() {
+        let json = r#"{"Volumes":[{"Name":"vol_pg","Size":"1.5GB"},{"Name":"vol_logs","Size":"412MB"},{"Name":"vol_tiny","Size":"512B"},{"Name":"vol_gib","Size":"2GiB"}]}"#;
+        let map = parse_docker_volume_df_lines(json);
+        assert_eq!(map.get("vol_pg").copied(), Some(1_500_000_000));
+        assert_eq!(map.get("vol_logs").copied(), Some(412_000_000));
+        assert_eq!(map.get("vol_tiny").copied(), Some(512));
+        assert_eq!(map.get("vol_gib").copied(), Some(2 * 1024 * 1024 * 1024));
     }
 
     #[test]

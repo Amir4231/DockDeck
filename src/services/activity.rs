@@ -93,6 +93,16 @@ pub fn to_activity_view(row: ActivityRow) -> ActivityView {
         "system_self_update" => "DockDeck Update",
         "system_self_rollback" => "DockDeck Rollback",
         "system_snapshot" => "Backup Snapshot",
+        "storage_auto_stop" => "Storage Auto-Stop",
+        "storage_alert" => "Storage Alert",
+        "storage_policy_update" => "Storage Policy Updated",
+        "storage_incident_ack" => "Incident Acknowledged",
+        "storage_incident_resolve" => "Incident Resolved",
+        "agent_stop" => "Agent Stopped Container",
+        "agent_restart" => "Agent Restarted Container",
+        "webhook_test" => "Alert Webhook Test",
+        "agent_token_rotate" => "Agent Token Rotated",
+        "agent_token_revoke" => "Agent Token Revoked",
         _ => "System Event",
     }
     .to_string();
@@ -103,6 +113,7 @@ pub fn to_activity_view(row: ActivityRow) -> ActivityView {
         "import" => "Repo Import",
         "rollback" => "Rollback",
         "auto_poll" => "Auto-Deploy Poller",
+        "hermes-agent" => "Hermes Agent",
         "system" => "System",
         _ => "Control Panel",
     }
@@ -123,5 +134,25 @@ pub fn to_activity_view(row: ActivityRow) -> ActivityView {
         status_label: status_label.to_string(),
         status_class: status_class.to_string(),
         created_at: format_timestamp_short(&row.created_at),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_activity_labels_for_storage_and_hermes() {
+        let view = to_activity_view(ActivityRow {
+            id: 1,
+            project_slug: "media-api".into(),
+            action: "storage_auto_stop".into(),
+            actor: "hermes-agent".into(),
+            summary: "Auto-stopped".into(),
+            status: "warn".into(),
+            created_at: "2026-12-27T04:00:00Z".into(),
+        });
+        assert_eq!(view.action_label, "Storage Auto-Stop");
+        assert_eq!(view.actor_label, "Hermes Agent");
     }
 }
