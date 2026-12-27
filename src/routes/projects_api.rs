@@ -640,6 +640,7 @@ pub async fn get_project(
             cpu_limit: project.cpu_limit.clone(),
             proxy_network: settings.proxy_network.clone(),
             traefik_entrypoint: settings.traefik_entrypoint.clone(),
+            rate_limit: Some(crate::services::compose_gen::RateLimitOptions::default()),
         };
         generate_simple_compose(&project.slug, &settings.base_domain, &route_rows, &limits)
             .unwrap_or_else(|e| format!("# Invalid route config: {}", e))

@@ -16,9 +16,9 @@ use crate::models::{EnvVarRow, Project, ProjectRoute};
 use crate::services::activity::record_activity;
 use crate::services::archive::{extract_archive_bytes, inspect_local_dir};
 use crate::services::compose_gen::{
-    ResourceLimits, extract_required_compose_env_vars, find_compose_file,
-    generate_compose_override, generate_simple_compose, parse_compose_services,
-    pick_routed_service,
+    RateLimitOptions, ResourceLimits, extract_required_compose_env_vars, find_compose_file,
+    generate_compose_override, generate_ratelimit_override_yaml, generate_simple_compose,
+    parse_compose_services, pick_routed_service,
 };
 use crate::services::crypto::CryptoService;
 use crate::services::docker::DockerService;
@@ -1213,11 +1213,13 @@ impl DeployEngine {
         let context_env_path = context_dir.join(".env");
         atomic_write_file(&context_env_path, env_content.as_bytes(), true).await?;
 
+        let rl_opts = load_project_rate_limit(&self.pool, &project.slug).await;
         let limits = ResourceLimits {
             memory_limit_mb: project.memory_limit_mb,
             cpu_limit: project.cpu_limit.clone(),
             proxy_network,
             traefik_entrypoint,
+            rate_limit: Some(rl_opts),
         };
         let override_yaml = generate_compose_override(
             &project.slug,
@@ -1703,10 +1705,13 @@ impl DeployEngine {
         .fetch_all(&self.pool)
         .await?;
 
+        let rl_opts = load_project_rate_limit(&self.pool, &project.slug).await;
+        let mut custom_rl_override: Option<String> = None;
         let compose_yaml = if project.compose_mode == "custom_compose" {
             if project.custom_compose_yaml.trim().is_empty() {
                 anyhow::bail!("Custom Compose YAML is empty");
             }
+            custom_rl_override = generate_ratelimit_override_yaml(&project.custom_compose_yaml, &rl_opts);
             project.custom_compose_yaml.clone()
         } else {
             let limits = ResourceLimits {
@@ -1714,6 +1719,7 @@ impl DeployEngine {
                 cpu_limit: project.cpu_limit.clone(),
                 proxy_network,
                 traefik_entrypoint,
+                rate_limit: Some(rl_opts),
             };
             generate_simple_compose(&project.slug, &base_domain, &routes, &limits)
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
@@ -1721,6 +1727,13 @@ impl DeployEngine {
 
         let compose_path = project_dir.join("compose.yml");
         atomic_write_file(&compose_path, compose_yaml.as_bytes(), false).await?;
+        let rl_override_name = "dockdeck.ratelimit.override.yml";
+        let rl_override_path = project_dir.join(rl_override_name);
+        if let Some(ref ov_yml) = custom_rl_override {
+            atomic_write_file(&rl_override_path, ov_yml.as_bytes(), false).await?;
+        } else if rl_override_path.exists() {
+            let _ = tokio::fs::remove_file(&rl_override_path).await;
+        }
 
         let env_rows = sqlx::query_as::<_, EnvVarRow>(
             "SELECT id, project_id, key, value_encrypted, is_build_arg FROM env_vars WHERE project_id = ?1 ORDER BY key ASC",
@@ -1923,12 +1936,26 @@ impl DeployEngine {
                 push_log(logs, buf, "--> Zero-downtime swap complete.");
             }
         } else {
-            push_log(logs, buf, "==> Starting containers: docker compose up -d --remove-orphans");
+            let up_files: Vec<&str> = if custom_rl_override.is_some() {
+                vec!["compose.yml", rl_override_name]
+            } else {
+                vec!["compose.yml"]
+            };
+            push_log(
+                logs,
+                buf,
+                if custom_rl_override.is_some() {
+                    "==> Starting containers with auto-injected CF-Connecting-IP rate limit override..."
+                } else {
+                    "==> Starting containers: docker compose up -d --remove-orphans"
+                },
+            );
             let (up_ok, _) = self
                 .docker
-                .run_compose_streaming_cancellable(
+                .run_compose_files_streaming_cancellable(
                     &project_dir,
                     &project.slug,
+                    &up_files,
                     &["up", "-d", "--remove-orphans"],
                     Some(cancel),
                     |line| {
@@ -2128,6 +2155,25 @@ fn format_env_value(val: &str) -> String {
         format!("\"{}\"", escaped)
     } else {
         val.to_string()
+    }
+}
+
+async fn load_project_rate_limit(pool: &SqlitePool, slug: &str) -> RateLimitOptions {
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT rate_limit_enabled, rate_limit_avg, rate_limit_burst FROM traffic_policies WHERE project_slug = ?1",
+    )
+    .bind(slug)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some((enabled, avg, burst)) => RateLimitOptions {
+            enabled: enabled != 0,
+            avg: avg.clamp(1, 5000) as u32,
+            burst: burst.clamp(1, 10_000) as u32,
+        },
+        None => RateLimitOptions::default(),
     }
 }
 
