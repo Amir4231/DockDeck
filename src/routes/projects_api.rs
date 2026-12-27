@@ -635,11 +635,17 @@ pub async fn get_project(
     let compose_preview = if project.compose_mode == "custom_compose" {
         project.custom_compose_yaml.clone()
     } else {
+        let pol = state.traffic_watcher.load_project_policy(&project.slug).await;
         let limits = ResourceLimits {
             memory_limit_mb: project.memory_limit_mb,
             cpu_limit: project.cpu_limit.clone(),
             proxy_network: settings.proxy_network.clone(),
             traefik_entrypoint: settings.traefik_entrypoint.clone(),
+            rate_limit: Some(crate::services::compose_gen::RateLimitOptions {
+                enabled: pol.rate_limit_enabled != 0,
+                avg: pol.rate_limit_avg.clamp(1, 5000) as u32,
+                burst: pol.rate_limit_burst.clamp(1, 10_000) as u32,
+            }),
         };
         generate_simple_compose(&project.slug, &settings.base_domain, &route_rows, &limits)
             .unwrap_or_else(|e| format!("# Invalid route config: {}", e))

@@ -103,6 +103,13 @@ pub fn to_activity_view(row: ActivityRow) -> ActivityView {
         "webhook_test" => "Alert Webhook Test",
         "agent_token_rotate" => "Agent Token Rotated",
         "agent_token_revoke" => "Agent Token Revoked",
+        "traffic_ip_ban" => "IP Banned",
+        "traffic_ip_unban" => "IP Unbanned",
+        "traffic_policy_update" => "Rate Limit Updated",
+        "traffic_allowlist_add" => "Allowlist Added",
+        "traffic_allowlist_remove" => "Allowlist Removed",
+        "traffic_incident_ack" => "Traffic Incident Acknowledged",
+        "traffic_incident_resolve" => "Traffic Incident Resolved",
         _ => "System Event",
     }
     .to_string();
@@ -154,5 +161,16 @@ mod tests {
         });
         assert_eq!(view.action_label, "Storage Auto-Stop");
         assert_eq!(view.actor_label, "Hermes Agent");
+
+        let ban_view = to_activity_view(ActivityRow {
+            id: 2,
+            project_slug: "portfolio".into(),
+            action: "traffic_ip_ban".into(),
+            actor: "hermes-agent".into(),
+            summary: "Banned 203.0.113.42".into(),
+            status: "warn".into(),
+            created_at: "2026-12-27T06:00:00Z".into(),
+        });
+        assert_eq!(ban_view.action_label, "IP Banned");
     }
 }

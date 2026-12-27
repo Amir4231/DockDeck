@@ -16,6 +16,7 @@ pub mod storage_watcher;
 pub mod system_control;
 pub mod telemetry;
 pub mod telemetry_history;
+pub mod traffic_watcher;
 pub mod updater;
 pub mod validation;
 pub mod workflow_gen;

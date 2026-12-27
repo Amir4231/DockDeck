@@ -11,11 +11,29 @@ use crate::services::validation::{
 };
 
 #[derive(Debug, Clone)]
+pub struct RateLimitOptions {
+    pub enabled: bool,
+    pub avg: u32,
+    pub burst: u32,
+}
+
+impl Default for RateLimitOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            avg: 20,
+            burst: 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ResourceLimits {
     pub memory_limit_mb: Option<i64>,
     pub cpu_limit: String,
     pub proxy_network: String,
     pub traefik_entrypoint: String,
+    pub rate_limit: Option<RateLimitOptions>,
 }
 
 impl Default for ResourceLimits {
@@ -25,8 +43,203 @@ impl Default for ResourceLimits {
             cpu_limit: String::new(),
             proxy_network: "proxy".to_string(),
             traefik_entrypoint: "web".to_string(),
+            rate_limit: None,
         }
     }
+}
+
+fn push_ratelimit_labels(yaml: &mut String, router_id: &str, rl: &RateLimitOptions) {
+    if !rl.enabled {
+        return;
+    }
+    let avg = rl.avg.clamp(1, 5000);
+    let burst = rl.burst.clamp(avg, 10_000);
+    yaml.push_str(&format!(
+        "      - \"traefik.http.middlewares.{router_id}-rl.ratelimit.average={avg}\"\n"
+    ));
+    yaml.push_str(&format!(
+        "      - \"traefik.http.middlewares.{router_id}-rl.ratelimit.burst={burst}\"\n"
+    ));
+    yaml.push_str(&format!(
+        "      - \"traefik.http.middlewares.{router_id}-rl.ratelimit.sourcecriterion.requestheadername=CF-Connecting-IP\"\n"
+    ));
+    yaml.push_str(&format!(
+        "      - \"traefik.http.routers.{router_id}.middlewares={router_id}-rl\"\n"
+    ));
+}
+
+fn strip_yaml_inline_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && in_double {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+        } else if b == b'"' && !in_single {
+            in_double = !in_double;
+        } else if b == b'#' && !in_single && !in_double {
+            if i == 0 || bytes[i - 1].is_ascii_whitespace() {
+                return s[..i].trim_end();
+            }
+        }
+        i += 1;
+    }
+    s.trim_end()
+}
+
+fn unquote_yaml_scalar(s: &str) -> String {
+    let t = strip_yaml_inline_comment(s.trim()).trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        t[1..t.len() - 1].trim().to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+pub fn generate_ratelimit_override_yaml(
+    compose_yaml: &str,
+    rl: &RateLimitOptions,
+) -> Option<String> {
+    if !rl.enabled {
+        return None;
+    }
+    let mut in_services = false;
+    let mut service_indent: Option<usize> = None;
+    let mut current_svc: Option<String> = None;
+    let mut labels_indent: Option<usize> = None;
+    let mut svc_routers: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+
+    for line in compose_yaml.lines() {
+        let no_comment = strip_yaml_inline_comment(line);
+        let trimmed = no_comment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = no_comment.len() - no_comment.trim_start().len();
+
+        if indent == 0 {
+            in_services = trimmed == "services:";
+            service_indent = None;
+            current_svc = None;
+            labels_indent = None;
+            continue;
+        }
+        if !in_services {
+            continue;
+        }
+
+        if let Some(lbl_ind) = labels_indent {
+            if indent <= lbl_ind {
+                labels_indent = None;
+            }
+        }
+
+        if let Some(svc_ind) = service_indent {
+            if indent == svc_ind && trimmed.ends_with(':') {
+                let name = unquote_yaml_scalar(trimmed.trim_end_matches(':'));
+                current_svc = if name.is_empty() { None } else { Some(name) };
+                labels_indent = None;
+                continue;
+            }
+            if indent < svc_ind {
+                service_indent = None;
+                current_svc = None;
+                labels_indent = None;
+            }
+        } else if trimmed.ends_with(':') {
+            service_indent = Some(indent);
+            let name = unquote_yaml_scalar(trimmed.trim_end_matches(':'));
+            current_svc = if name.is_empty() { None } else { Some(name) };
+            labels_indent = None;
+            continue;
+        }
+
+        if current_svc.is_some() && trimmed == "labels:" {
+            labels_indent = Some(indent);
+            continue;
+        }
+
+        if let (Some(svc), Some(_)) = (&current_svc, labels_indent) {
+            // Support both sequence "- key=val" and map "key: val"
+            let (key, val) = if let Some(rest) = trimmed.strip_prefix("- ") {
+                let inner = unquote_yaml_scalar(rest);
+                if let Some((k, v)) = inner.split_once('=') {
+                    (k.trim().to_string(), v.trim().to_string())
+                } else {
+                    continue;
+                }
+            } else if let Some((k, v)) = trimmed.split_once(':') {
+                (unquote_yaml_scalar(k), unquote_yaml_scalar(v))
+            } else {
+                continue;
+            };
+
+            if let Some(after) = key.strip_prefix("traefik.http.routers.") {
+                let mut parts = after.splitn(2, '.');
+                let router_id = parts.next().unwrap_or("");
+                let prop = parts.next().unwrap_or("");
+                if !router_id.is_empty()
+                    && router_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    let entry = svc_routers
+                        .entry(svc.clone())
+                        .or_default()
+                        .entry(router_id.to_string())
+                        .or_default();
+                    if prop == "middlewares" && !val.is_empty() {
+                        *entry = val;
+                    }
+                }
+            }
+        }
+    }
+
+    if svc_routers.is_empty() {
+        return None;
+    }
+
+    let avg = rl.avg.clamp(1, 5000);
+    let burst = rl.burst.clamp(avg, 10_000);
+    let mut yaml = String::new();
+    yaml.push_str("# Managed by DockDeck Traffic Watcher — auto-injected CF-Connecting-IP rate limits.\n");
+    yaml.push_str("services:\n");
+    for (svc, routers) in svc_routers {
+        yaml.push_str(&format!("  {}:\n", svc));
+        yaml.push_str("    labels:\n");
+        for (router_id, existing_mw) in routers {
+            let rl_name = format!("{}-rl", router_id);
+            yaml.push_str(&format!(
+                "      - \"traefik.http.middlewares.{rl_name}.ratelimit.average={avg}\"\n"
+            ));
+            yaml.push_str(&format!(
+                "      - \"traefik.http.middlewares.{rl_name}.ratelimit.burst={burst}\"\n"
+            ));
+            yaml.push_str(&format!(
+                "      - \"traefik.http.middlewares.{rl_name}.ratelimit.sourcecriterion.requestheadername=CF-Connecting-IP\"\n"
+            ));
+            let merged_mw = if existing_mw.is_empty() {
+                rl_name
+            } else if existing_mw.split(',').map(str::trim).any(|m| m == rl_name) {
+                existing_mw
+            } else {
+                format!("{},{}", existing_mw, rl_name)
+            };
+            yaml.push_str(&format!(
+                "      - \"traefik.http.routers.{router_id}.middlewares={merged_mw}\"\n"
+            ));
+        }
+    }
+    Some(yaml)
 }
 
 /// Generates a Traefik v3 compatible `compose.yml` for `Simple Image` mode.
@@ -125,6 +338,9 @@ pub fn generate_simple_compose(
                 "      - \"traefik.http.services.{router_id}.loadbalancer.server.port={}\"\n",
                 route.internal_port
             ));
+            if let Some(rl) = &limits.rate_limit {
+                push_ratelimit_labels(&mut yaml, &router_id, rl);
+            }
         }
     }
 
@@ -347,6 +563,9 @@ pub fn generate_compose_override(
                     "      - \"traefik.http.services.{router_id}.loadbalancer.server.port={}\"\n",
                     route.internal_port
                 ));
+                if let Some(rl) = &limits.rate_limit {
+                    push_ratelimit_labels(&mut yaml, &router_id, rl);
+                }
             }
         }
     }
@@ -401,6 +620,80 @@ mod tests {
         assert!(out.contains("traefik.http.services.kitarai-app.loadbalancer.server.port=8000"));
         assert!(out.contains("traefik.http.routers.kitarai-ws.rule=Host(`ws.amirdevs.org`)"));
         assert!(out.contains("traefik.http.services.kitarai-ws.loadbalancer.server.port=8080"));
+    }
+
+    #[test]
+    fn test_generate_simple_compose_emits_cf_connecting_ip_ratelimit() {
+        let routes = vec![sample_route("api", "app", 8000)];
+        let limits = ResourceLimits {
+            rate_limit: Some(RateLimitOptions {
+                enabled: true,
+                avg: 20,
+                burst: 60,
+            }),
+            ..Default::default()
+        };
+        let out = generate_simple_compose("myapp", "example.com", &routes, &limits).unwrap();
+        assert!(out.contains("traefik.http.middlewares.myapp-api-rl.ratelimit.average=20"));
+        assert!(out.contains("traefik.http.middlewares.myapp-api-rl.ratelimit.burst=60"));
+        assert!(out.contains("traefik.http.middlewares.myapp-api-rl.ratelimit.sourcecriterion.requestheadername=CF-Connecting-IP"));
+        assert!(out.contains("traefik.http.routers.myapp-api.middlewares=myapp-api-rl"));
+    }
+
+    #[test]
+    fn test_generate_ratelimit_override_preserves_existing_middlewares() {
+        let custom = r#"services:
+  web:
+    image: nginx:alpine
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.myweb.rule=Host(`a.example.com`)"
+      - "traefik.http.routers.myweb.middlewares=auth@file"
+  worker:
+    image: busybox
+"#;
+        let rl = RateLimitOptions {
+            enabled: true,
+            avg: 25,
+            burst: 75,
+        };
+        let out = generate_ratelimit_override_yaml(custom, &rl).expect("override generated");
+        assert!(out.contains("  web:"));
+        assert!(!out.contains("  worker:"));
+        assert!(out.contains("traefik.http.middlewares.myweb-rl.ratelimit.average=25"));
+        assert!(out.contains("traefik.http.middlewares.myweb-rl.ratelimit.burst=75"));
+        assert!(out.contains("traefik.http.middlewares.myweb-rl.ratelimit.sourcecriterion.requestheadername=CF-Connecting-IP"));
+        assert!(out.contains("traefik.http.routers.myweb.middlewares=auth@file,myweb-rl"));
+
+        assert!(generate_ratelimit_override_yaml(custom, &RateLimitOptions { enabled: false, avg: 25, burst: 75 }).is_none());
+    }
+
+    #[test]
+    fn test_generate_ratelimit_override_map_style_comments_and_non_labels() {
+        let custom = r#"services: # main services
+    web: # frontend
+      image: nginx:alpine
+      environment:
+        - "NOTE=traefik.http.routers.fake.rule=Host(`x`)"
+      labels:
+        traefik.http.routers.webmap.middlewares: "auth@file" # keep auth
+        traefik.http.routers.webmap.rule: "Host(`b.example.com`)"
+    api:
+      image: node:20
+      labels:
+        - "traefik.http.routers.api.middlewares=cors@file" # require cors
+"#;
+        let rl = RateLimitOptions {
+            enabled: true,
+            avg: 15,
+            burst: 45,
+        };
+        let out = generate_ratelimit_override_yaml(custom, &rl).expect("override");
+        assert!(out.contains("traefik.http.routers.webmap.middlewares=auth@file,webmap-rl"));
+        assert!(out.contains("traefik.http.routers.api.middlewares=cors@file,api-rl"));
+        assert!(!out.contains("fake"));
+        assert!(!out.contains("# keep auth"));
+        assert!(!out.contains("# require cors"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod storage;
 pub mod system;
 pub mod telemetry;
 pub mod terminal;
+pub mod traffic;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path};
@@ -186,6 +187,35 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/storage/incidents/{id}/resolve",
             post(storage::resolve_incident),
+        )
+        // Traffic / Rate Limit & DDoS Watcher
+        .route("/api/v1/traffic", get(traffic::get_overview))
+        .route("/api/v1/traffic/config", put(traffic::update_config))
+        .route(
+            "/api/v1/traffic/policies/{project_slug}",
+            put(traffic::update_policy),
+        )
+        .route("/api/v1/traffic/bans", post(traffic::create_ban))
+        .route("/api/v1/traffic/bans/{ip}", delete(traffic::lift_ban))
+        .route(
+            "/api/v1/traffic/allowlist",
+            get(traffic::list_allowlist).post(traffic::add_allowlist),
+        )
+        .route(
+            "/api/v1/traffic/allowlist/{id}",
+            delete(traffic::remove_allowlist),
+        )
+        .route(
+            "/api/v1/traffic/incidents/{id}/acknowledge",
+            post(traffic::acknowledge_incident),
+        )
+        .route(
+            "/api/v1/traffic/incidents/{id}/resolve",
+            post(traffic::resolve_incident),
+        )
+        .route(
+            "/api/v1/traffic/apps/{project_slug}/history",
+            get(traffic::get_app_history),
         )
         // System Control
         .route("/api/v1/system/overview", get(system::get_overview))

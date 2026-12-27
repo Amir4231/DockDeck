@@ -18,6 +18,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldAlert,
   Sliders,
   Sun,
   UploadCloud,
@@ -279,6 +280,9 @@ function resolveRouteHeader(pathname: string, projectName?: string): {
   if (pathname.startsWith("/storage")) {
     return { section: "Infrastructure", title: "Storage Watcher" };
   }
+  if (pathname.startsWith("/traffic")) {
+    return { section: "Infrastructure", title: "Traffic & Rate Limits" };
+  }
   if (pathname.startsWith("/system")) {
     return { section: "Infrastructure", title: "System Control" };
   }
@@ -295,6 +299,7 @@ export function AppShell({
   projects,
   databasesCount = 0,
   storageAlertsCount = 0,
+  trafficAlertsCount = 0,
   onLogout,
 }: {
   children: React.ReactNode;
@@ -303,6 +308,7 @@ export function AppShell({
   projects: ProjectCardView[];
   databasesCount?: number;
   storageAlertsCount?: number;
+  trafficAlertsCount?: number;
   onLogout: () => void;
 }) {
   const location = useLocation();
@@ -421,6 +427,13 @@ export function AppShell({
           icon: HardDrive,
           badge: storageAlertsCount > 0 ? storageAlertsCount : undefined,
           badgeTone: storageAlertsCount > 0 ? "crimson" : "default",
+        },
+        {
+          to: "/traffic",
+          label: "Traffic & Limits",
+          icon: ShieldAlert,
+          badge: trafficAlertsCount > 0 ? trafficAlertsCount : undefined,
+          badgeTone: trafficAlertsCount > 0 ? "crimson" : "default",
         },
         {
           to: "/system",

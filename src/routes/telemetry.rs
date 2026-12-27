@@ -63,6 +63,8 @@ pub async fn get_telemetry(
     let mut anomalies = detect_anomalies(&full.summary, &samples, &host_containers, &full.thermals);
     let open_storage = state.storage_watcher.list_incidents(Some("open")).await;
     crate::services::anomaly::append_storage_anomalies(&mut anomalies, &open_storage);
+    let open_traffic = state.traffic_watcher.list_incidents(Some("open")).await;
+    crate::services::anomaly::append_traffic_anomalies(&mut anomalies, &open_traffic);
 
     Ok(Json(TelemetryResponse {
         full,

@@ -584,6 +584,7 @@ export function SettingsPage({ onRefreshShell }: { onRefreshShell: () => void })
               <LedgerTag variant="emerald">storage:read</LedgerTag>
               <LedgerTag variant="emerald">logs:read</LedgerTag>
               <LedgerTag variant="amber">container:stop/restart (non-protected)</LedgerTag>
+              <LedgerTag variant="amber">traffic:read/ban (public IPs)</LedgerTag>
             </div>
             <p className="text-[11px] text-[var(--dd-muted)]">
               Always required on <code className="font-mono">/api/agent/v1/*</code> even if Panel Access Lock is off. Cannot access Settings, Env Vars, Deploys, or protected DB/system/agent containers.

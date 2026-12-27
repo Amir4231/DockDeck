@@ -745,3 +745,129 @@ export async function apiUpload<T>(
 
   return res.json() as Promise<T>;
 }
+
+export interface TrafficWatcherConfig {
+  enabled: boolean;
+  auto_ban_enabled: boolean;
+  traefik_access_log_path: string;
+  traefik_bans_file_path: string;
+  default_ip_ban_threshold_per_min: number;
+  default_ip_ban_429_threshold_per_min: number;
+  default_ban_duration_mins: number;
+  route_spike_multiplier: number;
+  route_min_rpm_for_spike: number;
+  error_spike_percent: number;
+  error_spike_min_requests: number;
+  net_rx_burst_mb_per_sec: number;
+  alert_cooldown_mins: number;
+}
+
+export interface TrafficPolicy {
+  id: number;
+  project_slug: string;
+  rate_limit_enabled: number;
+  rate_limit_avg: number;
+  rate_limit_burst: number;
+  ip_ban_threshold_per_min: number | null;
+  ip_ban_429_threshold_per_min: number | null;
+  error_spike_percent: number | null;
+  auto_ban_enabled: number;
+  updated_at: string;
+}
+
+export interface IpBanItem {
+  id: number;
+  ip: string;
+  reason: string;
+  source: string;
+  project_slug: string;
+  status: string;
+  requests_observed: number;
+  expires_at: string | null;
+  created_at: string;
+  lifted_at: string | null;
+}
+
+export interface AllowlistItem {
+  id: number;
+  cidr_or_ip: string;
+  note: string;
+  created_at: string;
+}
+
+export interface TrafficIncident {
+  id: number;
+  project_slug: string;
+  container_name: string;
+  client_ip: string;
+  rule_kind: string;
+  severity: "warning" | "critical";
+  status: "open" | "acknowledged" | "resolved";
+  title: string;
+  detail: string;
+  metric_value: number;
+  baseline_value: number;
+  action_taken: string;
+  webhook_status: string;
+  last_notified_at: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+}
+
+export interface LiveClientIpStat {
+  ip: string;
+  requests_60s: number;
+  non_static_60s: number;
+  errors_4xx: number;
+  errors_5xx: number;
+  rate_limited_429: number;
+  bytes_sent: number;
+  top_route: string;
+  is_protected: boolean;
+  is_banned: boolean;
+}
+
+export interface AppTrafficSummary {
+  project_slug: string;
+  name: string;
+  compose_mode: string;
+  requests_per_min: number;
+  errors_4xx: number;
+  errors_5xx: number;
+  rate_limited_429: number;
+  error_percent: number;
+  rx_bytes_per_sec: number;
+  tx_bytes_per_sec: number;
+  policy: TrafficPolicy;
+}
+
+export interface TrafficOverviewResponse {
+  config: TrafficWatcherConfig;
+  traefik_entrypoint: string;
+  access_log_present: boolean;
+  bans_file_writable: boolean;
+  live_rpm: number;
+  active_bans_count: number;
+  active_alerts_count: number;
+  active_critical_count: number;
+  peak_rx_bytes_per_sec: number;
+  top_ips: LiveClientIpStat[];
+  active_bans: IpBanItem[];
+  apps: AppTrafficSummary[];
+  allowlist: AllowlistItem[];
+  open_incidents: TrafficIncident[];
+  traefik_setup_snippet: string;
+}
+
+export interface TrafficSamplePoint {
+  recorded_at: string;
+  scope: string;
+  kind: string;
+  requests_per_min: number;
+  errors_4xx: number;
+  errors_5xx: number;
+  rate_limited_429: number;
+  rx_bytes_per_sec: number;
+  tx_bytes_per_sec: number;
+}
