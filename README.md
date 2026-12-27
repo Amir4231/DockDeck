@@ -35,6 +35,9 @@ Most self-hosted PaaS dashboards drag along Node.js, Redis, message queues, and 
 | **Managed Databases** | 1-click isolated PostgreSQL, MariaDB, MySQL, MongoDB, Redis, and SQLite instances with persistent volumes & `.env` linking |
 | **Live Container Terminal** | In-browser `xterm.js` interactive shell bridged over WebSocket directly to Docker Engine `exec` |
 | **System Control & Battery Guardrails** | Monitor & control laptop battery health/charge limits, lid policy, backlight, power profiles, CPU governor/Turbo, ThinkPad fans, Wi-Fi/Bluetooth, systemd units, processes & host power |
+| **Storage Watcher (`/storage`)** | Per-app/container capacity %, writable-layer/volume/bind/log breakdown, flood anomaly detection, and safe auto-stop (DBs, system infra & Hermes Agent are always protected) |
+| **Traffic & DDoS Watcher (`/traffic`)** | Cloudflare Tunnel (`CF-Connecting-IP`) real-IP tracking, per-app Traefik v3 `rateLimit` labels (including `custom_compose`), and pure-Traefik `403` temporary IP bans |
+| **Hermes Agent & Telegram Integration** | HMAC-SHA256 alert webhooks to Hermes → Telegram plus an isolated, Bearer-token-protected `/api/agent/v1/*` API for safe inspection, non-protected container stop/restart, and public IP ban/unban |
 | **Safe Self-Update & `dockdeck-doctor`** | Detects GitHub Releases updates, captures hot SQLite + binary snapshots (`VACUUM INTO`), auto-rolls back on failed health checks, and ships `dockdeck-doctor` for SSH rescue |
 | **Darkmatter Control Plane** | High-contrast Darkmatter Dark (default) & Warm Stone Light themes, `Ctrl+B` collapsible gliding sidebar, and `Ctrl+K` quick jump |
 
@@ -347,6 +350,46 @@ curl -fsSL https://raw.githubusercontent.com/Amir4231/DockDeck/main/deploy/insta
 - **Strict input & route validation:** Slugs and subdomains are validated against `^[a-z0-9-]+$` (with `@`/blank explicitly scoped to root domain) to block path traversal and Traefik label injection, backed by `409 Conflict` uniqueness checks.
 - **Constant-time webhooks & safe secret files:** Webhook calls verify Bearer tokens or HMAC-SHA256 signatures in constant time, `.env` files are written atomically with `0600` permissions on Unix, registry auth streams over `--password-stdin`, and per-project deploy locks prevent overlapping deployments.
 - **Privilege-separated System Control:** DockDeck continues running as an unprivileged user (`ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`); hardware and systemd write actions execute exclusively through `/usr/local/sbin/dockdeck-sysctl-helper` via a `visudo`-validated `/etc/sudoers.d/dockdeck-sysctl` allowlist with typed-hostname confirmation required for reboot/shutdown.
+
+---
+
+## Watchers & Hermes Agent Integration
+
+DockDeck includes two built-in protection watchers wired to a shared **Hermes Agent → Telegram** webhook and an isolated, token-scoped **Agent API** (`/api/agent/v1/*`) so your AI agent can investigate incidents safely without scraping the UI or touching container internals.
+
+### 1. Storage Watcher (`/storage`)
+- Samples every Docker container on a fast pass (`60s`: writable layer + JSON log size) and deep pass (`5m`: named volumes + bind mounts under `/srv/apps/` and `/var/lib/docker/volumes/`).
+- Detects **capacity creep** (`80%` warn / `90%` critical / `95%` emergency auto-stop) and **sudden write floods** (`100 MB/min` hard burst or `5×` median baseline with `150 MB` minimum delta floor).
+- Auto-stop is **active immediately** for non-protected containers. **Managed databases, Compose/standalone DBs, DockDeck/system containers (`traefik`, `cloudflared`, `tailscaled`), Hermes Agent, and manually protected containers are strictly alert-only.**
+- Resuming or restarting grants a **5-minute auto-stop grace window** (still alerts) to prevent instant stop/restart loops.
+- On Linux, re-run `deploy/install-sysctl-helper.sh` after upgrading so the updated `dockdeck-sysctl-helper` enables read-only `container-log-size` and `dir-size` checks under non-root `User=amir`.
+
+### 2. Traffic / Rate Limit & DDoS Watcher (`/traffic`)
+- Designed for **Cloudflare Tunnel (`cloudflared`) → Traefik v3** deployments — extracts real visitor IPs from `CF-Connecting-IP` (falling back to `X-Forwarded-For` → `ClientHost`) and tracks container RX/TX network bursts even before access logging is enabled.
+- Emits native Traefik v3 `rateLimit` middleware labels keyed on `sourcecriterion.requestheadername=CF-Connecting-IP` (default **`20 req/s`, burst `60`** per visitor) for both Simple Image and Compose stacks — including `custom_compose` projects via an auto-generated `dockdeck.ratelimit.override.yml` that preserves existing middlewares.
+- Automatically and temporarily bans offending **public** IPs (`600` non-static req/min or `100` `429`/min, default `30 min`) by atomically writing `/srv/dockdeck/traefik/dockdeck-bans.yml` with a pure Traefik **`403 Forbidden`** rule (`ipAllowList: 192.0.2.255/32` + `service: noop@internal`, zero hop back to DockDeck).
+- Never bans loopback (`127.0.0.0/8`, `::1`), RFC1918/Docker bridges (`10/8`, `172.16/12`, `192.168/16`), link-local, Tailscale (`100.64.0.0/10`), IPv6 ULA/link-local, or operator allowlist entries.
+
+> [!IMPORTANT]
+> **Cloudflare Tunnel-Only Ingress:** Ensure Traefik's public entrypoint (default `web`) only accepts traffic via `cloudflared` (never direct untrusted internet ports), otherwise external callers could spoof `CF-Connecting-IP`.
+> Mount `/srv/dockdeck/traefik:/etc/traefik/dockdeck` into your Traefik v3 container and copy the full `accessLog` + `providers.file` YAML snippet directly from **`/traffic` → Traefik Setup**.
+
+### 3. Hermes Agent & Telegram Alerts (`/settings`)
+- **Shared Webhook URL:** Configure your Hermes webhook URL (e.g., `http://127.0.0.1:8644/webhooks/dockdeck-alerts`) + optional HMAC-SHA256 secret in **Settings → Hermes Agent & Telegram Alerts**. Click **Copy Hermes Config** for a ready-to-paste `{__raw__}` prompt that delivers both Storage and Traffic summaries straight to Telegram.
+- **Scoped Agent API (`/api/agent/v1/*`):** Generate a `dd_ag_...` Bearer token in Settings (shown once; stored as SHA-256 hash). Authentication is **always enforced** even when the human Panel Access Lock is disabled, and the token cannot access `/api/v1/*` operator routes.
+
+| Method & Endpoint | Permission / Safety Guard |
+| :--- | :--- |
+| `GET /api/agent/v1/storage` | Read-only host disk + all watched containers & capacity % |
+| `GET /api/agent/v1/storage/containers/{name_or_id}` | Read-only container breakdown, 24h samples & incidents |
+| `GET /api/agent/v1/storage/incidents` | Read-only storage incidents (`?status=open`) |
+| `GET /api/agent/v1/containers/{name_or_id}/logs` | Read-only log tail (`?tail=1..500`) |
+| `POST /api/agent/v1/containers/{name_or_id}/stop` | Non-protected containers only (`403` on DB/system/agent/manual protected) |
+| `POST /api/agent/v1/containers/{name_or_id}/restart` | Non-protected containers only; grants 5m auto-stop grace window |
+| `GET /api/agent/v1/traffic` | Read-only live RPM, top IPs, active bans, per-app metrics & RX/TX |
+| `GET /api/agent/v1/traffic/incidents` | Read-only traffic incidents (`?status=open`) |
+| `POST /api/agent/v1/traffic/bans` | Ban a public IP only (`403` on loopback/LAN/Docker/Tailscale/allowlist) |
+| `DELETE /api/agent/v1/traffic/bans/{ip}` | Lift an active IP ban and resync Traefik dynamic YAML |
 
 ---
 
