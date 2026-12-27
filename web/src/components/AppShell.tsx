@@ -7,6 +7,7 @@ import {
   Cpu,
   Database,
   GitBranch,
+  HardDrive,
   History,
   LayoutDashboard,
   LogOut,
@@ -272,6 +273,9 @@ function resolveRouteHeader(pathname: string, projectName?: string): {
   if (pathname.startsWith("/telemetry")) {
     return { section: "Infrastructure", title: "Node Telemetry" };
   }
+  if (pathname.startsWith("/storage")) {
+    return { section: "Infrastructure", title: "Storage Watcher" };
+  }
   if (pathname.startsWith("/system")) {
     return { section: "Infrastructure", title: "System Control" };
   }
@@ -287,6 +291,7 @@ export function AppShell({
   telemetry,
   projects,
   databasesCount = 0,
+  storageAlertsCount = 0,
   onLogout,
 }: {
   children: React.ReactNode;
@@ -294,6 +299,7 @@ export function AppShell({
   telemetry: HostTelemetry | null;
   projects: ProjectCardView[];
   databasesCount?: number;
+  storageAlertsCount?: number;
   onLogout: () => void;
 }) {
   const location = useLocation();
@@ -406,6 +412,12 @@ export function AppShell({
       heading: "Infrastructure",
       items: [
         { to: "/telemetry", label: "Node Telemetry", icon: Activity },
+        {
+          to: "/storage",
+          label: "Storage Watcher",
+          icon: HardDrive,
+          badge: storageAlertsCount > 0 ? storageAlertsCount : undefined,
+        },
         {
           to: "/system",
           label: "System Control",

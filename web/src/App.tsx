@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
-import { apiFetch, AuthMe, OverviewResponse } from "./lib/api";
+import { apiFetch, AuthMe, OverviewResponse, StorageOverviewResponse } from "./lib/api";
 import { ToastProvider } from "./components/InkPrimitives";
 import { AppShell } from "./components/AppShell";
 import { OverviewPage } from "./pages/OverviewPage";
@@ -8,6 +8,7 @@ import { NewProjectPage } from "./pages/NewProjectPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { DatabasesPage } from "./pages/DatabasesPage";
 import { TelemetryPage } from "./pages/TelemetryPage";
+import { StoragePage } from "./pages/StoragePage";
 import { SystemControlPage } from "./pages/SystemControlPage";
 import { ActivityPage } from "./pages/ActivityPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -16,6 +17,7 @@ import { LoginPage } from "./pages/LoginPage";
 function AppInner() {
   const [auth, setAuth] = useState<AuthMe | null>(null);
   const [shellOverview, setShellOverview] = useState<OverviewResponse | null>(null);
+  const [storageAlertsCount, setStorageAlertsCount] = useState(0);
   const [checking, setChecking] = useState(true);
 
   const refreshShell = useCallback(async () => {
@@ -23,8 +25,12 @@ function AppInner() {
       const me = await apiFetch<AuthMe>("/api/v1/auth/me");
       setAuth(me);
       if (me.authenticated) {
-        const ov = await apiFetch<OverviewResponse>("/api/v1/overview");
+        const [ov, st] = await Promise.all([
+          apiFetch<OverviewResponse>("/api/v1/overview"),
+          apiFetch<StorageOverviewResponse>("/api/v1/storage").catch(() => null),
+        ]);
         setShellOverview(ov);
+        if (st) setStorageAlertsCount(st.active_alerts_count);
       }
     } catch {
       // ignore
@@ -60,6 +66,7 @@ function AppInner() {
       telemetry={shellOverview?.telemetry ?? null}
       projects={shellOverview?.projects ?? []}
       databasesCount={shellOverview?.managed_databases_count ?? 0}
+      storageAlertsCount={storageAlertsCount}
       onLogout={handleLogout}
     >
       <Routes>
@@ -69,6 +76,7 @@ function AppInner() {
         <Route path="/projects/:slug" element={<ProjectDetailPage onRefreshShell={refreshShell} />} />
         <Route path="/databases" element={<DatabasesPage onRefreshShell={refreshShell} />} />
         <Route path="/telemetry" element={<TelemetryPage />} />
+        <Route path="/storage" element={<StoragePage onRefreshShell={refreshShell} />} />
         <Route path="/system" element={<SystemControlPage />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage onRefreshShell={refreshShell} />} />
