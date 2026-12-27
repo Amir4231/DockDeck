@@ -18,19 +18,82 @@ use crate::services::docker::DockerService;
 use crate::services::github::{get_setting, upsert_setting};
 use crate::services::storage_watcher::StorageWatcherService;
 
+pub fn normalize_ip_canonical(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(ip)
+            .to_string(),
+        IpAddr::V4(_) => ip.to_string(),
+    }
+}
+
+pub fn split_complete_json_bytes(buf: &[u8], hit_cap: bool) -> (String, usize) {
+    if let Some(pos) = buf.iter().rposition(|&b| b == b'\n') {
+        let slice = &buf[..=pos];
+        (String::from_utf8_lossy(slice).into_owned(), pos + 1)
+    } else if hit_cap {
+        (String::new(), buf.len())
+    } else {
+        (String::new(), 0)
+    }
+}
+
+pub fn route_matches_project_slug(route_key: &str, slug: &str) -> bool {
+    if route_key.is_empty() || slug.is_empty() {
+        return false;
+    }
+    route_key == slug || route_key.starts_with(&format!("{}-", slug))
+}
+
+pub fn merge_ban_expiry(
+    existing_source: &str,
+    existing_expires: Option<&str>,
+    new_source: &str,
+    new_expires: &str,
+) -> String {
+    if existing_source == "operator" && new_source != "operator" {
+        if let Some(prev) = existing_expires {
+            let prev_dt = DateTime::parse_from_rfc3339(prev).ok();
+            let new_dt = DateTime::parse_from_rfc3339(new_expires).ok();
+            if let (Some(p), Some(n)) = (prev_dt, new_dt) {
+                if p > n {
+                    return prev.to_string();
+                }
+            }
+        }
+    }
+    new_expires.to_string()
+}
+
+pub fn evaluate_ip_flood_with_thresholds(
+    non_static_rpm: u32,
+    status_429_rpm: u32,
+    ban_rpm_threshold: u32,
+    ban_429_threshold: u32,
+) -> Option<&'static str> {
+    if status_429_rpm >= ban_429_threshold {
+        Some("ip_flood_429")
+    } else if non_static_rpm >= ban_rpm_threshold {
+        Some("ip_flood_non_static")
+    } else {
+        None
+    }
+}
+
 pub fn evaluate_ip_flood(
     cfg: &TrafficWatcherConfig,
     non_static_rpm: u32,
     _total_rpm: u32,
     status_429_rpm: u32,
 ) -> Option<&'static str> {
-    if status_429_rpm >= cfg.default_ip_ban_429_threshold_per_min {
-        Some("ip_flood_429")
-    } else if non_static_rpm >= cfg.default_ip_ban_threshold_per_min {
-        Some("ip_flood_non_static")
-    } else {
-        None
-    }
+    evaluate_ip_flood_with_thresholds(
+        non_static_rpm,
+        status_429_rpm,
+        cfg.default_ip_ban_threshold_per_min,
+        cfg.default_ip_ban_429_threshold_per_min,
+    )
 }
 
 pub fn next_tail_read_offset(last_offset: Option<u64>, file_len: u64) -> u64 {
@@ -210,10 +273,12 @@ struct WindowEvent {
 #[derive(Default)]
 struct TrafficRuntimeState {
     log_offset: Option<u64>,
+    log_inode: Option<(u64, u64)>,
     log_path_seen: String,
     events: VecDeque<WindowEvent>,
     prev_net: HashMap<String, (Instant, u64, u64)>,
     live_net: HashMap<String, (f64, f64)>,
+    calm_since: HashMap<String, DateTime<Utc>>,
     last_rollup_at: Option<Instant>,
     last_net_at: Option<Instant>,
     bans_file_writable: bool,
@@ -227,6 +292,7 @@ pub struct TrafficWatcherService {
     docker: DockerService,
     storage_watcher: StorageWatcherService,
     state: Arc<RwLock<TrafficRuntimeState>>,
+    sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl TrafficWatcherService {
@@ -242,6 +308,7 @@ impl TrafficWatcherService {
             docker,
             storage_watcher,
             state: Arc::new(RwLock::new(TrafficRuntimeState::default())),
+            sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -313,6 +380,20 @@ impl TrafficWatcherService {
         .bind(trimmed)
         .fetch_one(&self.pool)
         .await?;
+        let active_bans = self.list_bans(true).await;
+        for b in active_bans {
+            if let Ok(parsed) = IpAddr::from_str(&b.ip) {
+                if parse_cidr_match(parsed, trimmed) {
+                    let _ = sqlx::query(
+                        "UPDATE ip_bans SET status = 'lifted', lifted_at = ?1 WHERE id = ?2",
+                    )
+                    .bind(&now)
+                    .bind(b.id)
+                    .execute(&self.pool)
+                    .await;
+                }
+            }
+        }
         record_activity(
             &self.pool,
             "traffic",
@@ -343,6 +424,7 @@ impl TrafficWatcherService {
             "ok",
         )
         .await;
+        let _ = self.sync_traefik_bans_file().await;
         Ok(())
     }
 
@@ -557,7 +639,7 @@ impl TrafficWatcherService {
             ));
         }
 
-        let canonical = ip.to_string();
+        let canonical = normalize_ip_canonical(ip);
         let cfg = self.load_config().await;
         let mins = duration_mins
             .unwrap_or(cfg.default_ban_duration_mins)
@@ -586,15 +668,22 @@ impl TrafficWatcherService {
 
         let (row, is_new) = match existing {
             Some(prev) => {
-                let _ = sqlx::query(
+                let merged_exp = merge_ban_expiry(
+                    &prev.source,
+                    prev.expires_at.as_deref(),
+                    safe_source,
+                    &expires_at,
+                );
+                sqlx::query(
                     "UPDATE ip_bans SET reason = ?1, expires_at = ?2, requests_observed = MAX(requests_observed, ?3) WHERE id = ?4",
                 )
                 .bind(&clean_reason)
-                .bind(&expires_at)
+                .bind(&merged_exp)
                 .bind(requests_observed)
                 .bind(prev.id)
                 .execute(&self.pool)
-                .await;
+                .await
+                .map_err(|e| (500u16, e.to_string()))?;
                 let updated = sqlx::query_as::<_, IpBanRow>("SELECT * FROM ip_bans WHERE id = ?1")
                     .bind(prev.id)
                     .fetch_one(&self.pool)
@@ -647,7 +736,7 @@ impl TrafficWatcherService {
     pub async fn lift_ban(&self, raw_ip: &str, actor: &str) -> AppResult<()> {
         let ip = IpAddr::from_str(raw_ip.trim())
             .map_err(|_| AppError::Validation(format!("Invalid IP address '{}'", raw_ip.trim())))?;
-        let canonical = ip.to_string();
+        let canonical = normalize_ip_canonical(ip);
         let now = Utc::now().to_rfc3339();
         let res = sqlx::query(
             "UPDATE ip_bans SET status = 'lifted', lifted_at = ?1 WHERE ip = ?2 AND status = 'active'",
@@ -688,8 +777,9 @@ impl TrafficWatcherService {
     }
 
     pub async fn sync_traefik_bans_file(&self) -> bool {
+        let _guard = self.sync_lock.lock().await;
         let cfg = self.load_config().await;
-        let path_str = cfg.traefik_bans_file_path.trim();
+        let path_str = cfg.traefik_bans_file_path.trim().to_string();
         if path_str.is_empty() {
             self.state.write().await.bans_file_writable = false;
             return false;
@@ -700,21 +790,45 @@ impl TrafficWatcherService {
         let entrypoint = self.load_traefik_entrypoint().await;
         let yaml = render_traefik_bans_yaml(&ips, &entrypoint, &allowlist);
 
-        let target = Path::new(path_str);
-        if let Some(parent) = target.parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                if std::fs::create_dir_all(parent).is_err() {
-                    self.state.write().await.bans_file_writable = false;
-                    return false;
+        let ok = tokio::task::spawn_blocking(move || -> bool {
+            use std::io::Write;
+            let target = Path::new(&path_str);
+            if let Some(parent) = target.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    if std::fs::create_dir_all(parent).is_err() {
+                        return false;
+                    }
                 }
             }
-        }
-        let tmp_path = format!("{}.tmp", path_str);
-        let ok = std::fs::write(&tmp_path, yaml.as_bytes()).is_ok()
-            && std::fs::rename(&tmp_path, target).is_ok();
-        if !ok {
-            let _ = std::fs::remove_file(&tmp_path);
-        }
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp_path = format!("{}.{}.{}.tmp", path_str, std::process::id(), nonce);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o644);
+            }
+            let write_ok = opts.open(&tmp_path).and_then(|mut f| {
+                f.write_all(yaml.as_bytes())?;
+                f.sync_all()
+            });
+            if write_ok.is_err() {
+                let _ = std::fs::remove_file(&tmp_path);
+                return false;
+            }
+            if std::fs::rename(&tmp_path, target).is_err() {
+                let _ = std::fs::remove_file(&tmp_path);
+                return false;
+            }
+            true
+        })
+        .await
+        .unwrap_or(false);
+
         self.state.write().await.bans_file_writable = ok;
         ok
     }
@@ -740,54 +854,59 @@ impl TrafficWatcherService {
     }
 
     async fn poll_access_log(&self, cfg: &TrafficWatcherConfig) {
-        let path_str = cfg.traefik_access_log_path.trim();
-        if path_str.is_empty() || !Path::new(path_str).exists() {
+        let path_str = cfg.traefik_access_log_path.trim().to_string();
+        if path_str.is_empty() {
             self.state.write().await.access_log_present = false;
             return;
         }
-        let meta = match std::fs::metadata(path_str) {
-            Ok(m) => m,
-            Err(_) => {
-                self.state.write().await.access_log_present = false;
-                return;
-            }
-        };
-        let file_len = meta.len();
-
-        let offset = {
-            let mut g = self.state.write().await;
-            g.access_log_present = true;
-            if g.log_path_seen != path_str {
-                g.log_path_seen = path_str.to_string();
-                g.log_offset = None;
-            }
-            let off = next_tail_read_offset(g.log_offset, file_len);
-            if g.log_offset.is_none() {
-                g.log_offset = Some(off);
-                return;
-            }
-            off
+        let (prev_offset, prev_inode, path_changed) = {
+            let g = self.state.read().await;
+            (g.log_offset, g.log_inode, g.log_path_seen != path_str)
         };
 
-        if file_len <= offset {
-            return;
-        }
+        let path_clone = path_str.clone();
+        let read_res = tokio::task::spawn_blocking(move || -> Option<(u64, Option<(u64, u64)>, String)> {
+            let meta = std::fs::metadata(&path_clone).ok()?;
+            let file_len = meta.len();
+            #[cfg(unix)]
+            let inode = {
+                use std::os::unix::fs::MetadataExt;
+                Some((meta.dev(), meta.ino()))
+            };
+            #[cfg(not(unix))]
+            let inode: Option<(u64, u64)> = None;
 
-        // Cap read to 4 MB per tick to prevent OOM during extreme bursts
-        let to_read = (file_len - offset).min(4 * 1024 * 1024);
-        let Ok(mut file) = std::fs::File::open(path_str) else {
+            if path_changed || prev_offset.is_none() {
+                return Some((file_len, inode, String::new()));
+            }
+            let rotated = prev_inode.is_some() && inode.is_some() && prev_inode != inode;
+            let start = if rotated {
+                0
+            } else {
+                next_tail_read_offset(prev_offset, file_len)
+            };
+            if file_len <= start {
+                return Some((start, inode, String::new()));
+            }
+            const CAP: u64 = 4 * 1024 * 1024;
+            let to_read = (file_len - start).min(CAP);
+            let mut file = std::fs::File::open(&path_clone).ok()?;
+            file.seek(SeekFrom::Start(start)).ok()?;
+            let mut buf = vec![0u8; to_read as usize];
+            let n = file.read(&mut buf).ok()?;
+            let (chunk, consumed) = split_complete_json_bytes(&buf[..n], to_read == CAP && n as u64 == CAP);
+            Some((start + consumed as u64, inode, chunk))
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let Some((new_offset, new_inode, chunk)) = read_res else {
+            self.state.write().await.access_log_present = false;
             return;
         };
-        if file.seek(SeekFrom::Start(offset)).is_err() {
-            return;
-        }
-        let mut buf = vec![0u8; to_read as usize];
-        let Ok(n) = file.read(&mut buf) else {
-            return;
-        };
-        let chunk = String::from_utf8_lossy(&buf[..n]);
+
         let now = Utc::now();
-
         let mut parsed_events = Vec::new();
         for line in chunk.lines() {
             if let Some(e) = parse_traefik_access_log_line(line) {
@@ -812,7 +931,10 @@ impl TrafficWatcherService {
         }
 
         let mut g = self.state.write().await;
-        g.log_offset = Some(offset + n as u64);
+        g.access_log_present = true;
+        g.log_path_seen = path_str;
+        g.log_offset = Some(new_offset);
+        g.log_inode = new_inode;
         let cutoff = now - chrono::Duration::seconds(60);
         while g.events.front().map(|e| e.at < cutoff).unwrap_or(false) {
             g.events.pop_front();
@@ -870,6 +992,33 @@ impl TrafficWatcherService {
         };
 
         let allowlist = self.allowlist_strings().await;
+        let policies: Vec<TrafficPolicyRow> =
+            sqlx::query_as("SELECT * FROM traffic_policies")
+                .fetch_all(&self.pool)
+                .await
+                .unwrap_or_default();
+        let policy_map: HashMap<String, TrafficPolicyRow> = policies
+            .into_iter()
+            .map(|p| (p.project_slug.clone(), p))
+            .collect();
+        let ip_top_routes: HashMap<String, String> = {
+            let g = self.state.read().await;
+            let mut m: HashMap<String, HashMap<String, u32>> = HashMap::new();
+            for e in &g.events {
+                *m.entry(e.client_ip.clone())
+                    .or_default()
+                    .entry(e.route_key.clone())
+                    .or_insert(0) += 1;
+            }
+            m.into_iter()
+                .filter_map(|(ip, r)| {
+                    r.into_iter()
+                        .max_by_key(|(_, c)| *c)
+                        .map(|(rk, _)| (ip, rk))
+                })
+                .collect()
+        };
+
         for (ip_str, (total, non_static, r429, _err)) in ip_stats {
             let Ok(ip) = IpAddr::from_str(&ip_str) else {
                 continue;
@@ -877,19 +1026,50 @@ impl TrafficWatcherService {
             if is_protected_ip(ip, &allowlist) {
                 continue;
             }
-            if let Some(reason_kind) = evaluate_ip_flood(cfg, non_static, total, r429) {
-                let reason = if reason_kind == "ip_flood_429" {
-                    format!("Triggered {} HTTP 429 responses/min", r429)
+            let top_route = ip_top_routes.get(&ip_str).map(|s| s.as_str()).unwrap_or("");
+            let matched_policy = policy_map
+                .iter()
+                .find(|(slug, _)| route_matches_project_slug(top_route, slug))
+                .map(|(_, p)| p);
+            let ban_rpm_thr = matched_policy
+                .and_then(|p| p.ip_ban_threshold_per_min)
+                .filter(|&v| v > 0)
+                .map(|v| v as u32)
+                .unwrap_or(cfg.default_ip_ban_threshold_per_min);
+            let ban_429_thr = matched_policy
+                .and_then(|p| p.ip_ban_429_threshold_per_min)
+                .filter(|&v| v > 0)
+                .map(|v| v as u32)
+                .unwrap_or(cfg.default_ip_ban_429_threshold_per_min);
+            let app_auto_ban = matched_policy.map(|p| p.auto_ban_enabled != 0).unwrap_or(true);
+            let app_slug = matched_policy.map(|p| p.project_slug.as_str()).unwrap_or("");
+
+            if let Some(reason_kind) = evaluate_ip_flood_with_thresholds(
+                non_static,
+                r429,
+                ban_rpm_thr,
+                ban_429_thr,
+            ) {
+                let (reason, metric_val, baseline_val) = if reason_kind == "ip_flood_429" {
+                    (
+                        format!("Triggered {} HTTP 429 responses/min", r429),
+                        r429 as f64,
+                        ban_429_thr as f64,
+                    )
                 } else {
-                    format!("Flooded {} non-static requests/min", non_static)
+                    (
+                        format!("Flooded {} non-static requests/min", non_static),
+                        non_static as f64,
+                        ban_rpm_thr as f64,
+                    )
                 };
-                if cfg.auto_ban_enabled {
+                if cfg.auto_ban_enabled && app_auto_ban {
                     match self
                         .create_ban(
                             &ip_str,
                             &reason,
                             "auto_flood",
-                            "",
+                            app_slug,
                             Some(cfg.default_ban_duration_mins),
                             total as i64,
                             "system",
@@ -904,16 +1084,17 @@ impl TrafficWatcherService {
                                 "ban_recorded_no_traefik_file"
                             };
                             self.open_and_notify_incident(
-                                "",
+                                app_slug,
                                 "",
                                 &ip_str,
                                 "ip_flood",
                                 "critical",
                                 &format!("Auto-banned {} after traffic flood", ip_str),
                                 &reason,
-                                non_static as f64,
-                                cfg.default_ip_ban_threshold_per_min as f64,
+                                metric_val,
+                                baseline_val,
                                 action,
+                                cfg.alert_cooldown_mins,
                             )
                             .await;
                         }
@@ -921,16 +1102,17 @@ impl TrafficWatcherService {
                     }
                 } else {
                     self.open_and_notify_incident(
-                        "",
+                        app_slug,
                         "",
                         &ip_str,
                         "ip_flood",
                         "warning",
                         &format!("IP flood detected from {}", ip_str),
                         &reason,
-                        non_static as f64,
-                        cfg.default_ip_ban_threshold_per_min as f64,
+                        metric_val,
+                        baseline_val,
                         "alert_only",
+                        cfg.alert_cooldown_mins,
                     )
                     .await;
                 }
@@ -939,6 +1121,7 @@ impl TrafficWatcherService {
 
         if do_rollup {
             let now_str = now.to_rfc3339();
+            let mut active_error_scopes = std::collections::HashSet::new();
             for (scope, (rpm, e4, e5, e429)) in route_stats {
                 let _ = sqlx::query(
                     "INSERT INTO traffic_samples (recorded_at, scope, kind, requests_per_min, errors_4xx, errors_5xx, rate_limited_429) VALUES (?1, ?2, 'http_route', ?3, ?4, ?5, ?6)",
@@ -952,9 +1135,17 @@ impl TrafficWatcherService {
                 .execute(&self.pool)
                 .await;
 
+                let err_thr = policy_map
+                    .iter()
+                    .find(|(slug, _)| route_matches_project_slug(&scope, slug))
+                    .and_then(|(_, p)| p.error_spike_percent)
+                    .filter(|&v| v > 0.0)
+                    .unwrap_or(cfg.error_spike_percent);
+
                 if rpm >= cfg.error_spike_min_requests {
                     let err_pct = ((e4 + e5) as f64 / rpm as f64) * 100.0;
-                    if err_pct >= cfg.error_spike_percent {
+                    if err_pct >= err_thr {
+                        active_error_scopes.insert(scope.clone());
                         self.open_and_notify_incident(
                             &scope,
                             &scope,
@@ -964,10 +1155,39 @@ impl TrafficWatcherService {
                             &format!("Elevated HTTP error rate on {} ({:.0}%)", scope, err_pct),
                             &format!("{} 4xx/5xx out of {} requests in the last minute.", e4 + e5, rpm),
                             err_pct,
-                            cfg.error_spike_percent,
+                            err_thr,
                             "alert_only",
+                            cfg.alert_cooldown_mins,
                         )
                         .await;
+                    }
+                }
+            }
+
+            let open_errs = sqlx::query_as::<_, (i64, String)>(
+                "SELECT id, project_slug FROM traffic_incidents WHERE rule_kind = 'error_spike' AND status != 'resolved'",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
+            let mut g = self.state.write().await;
+            for (inc_id, scope) in open_errs {
+                let key = format!("err:{}", scope);
+                if active_error_scopes.contains(&scope) {
+                    g.calm_since.remove(&key);
+                } else {
+                    let start = *g.calm_since.entry(key.clone()).or_insert(now);
+                    if now.signed_duration_since(start) >= chrono::Duration::minutes(10) {
+                        g.calm_since.remove(&key);
+                        drop(g);
+                        let _ = sqlx::query(
+                            "UPDATE traffic_incidents SET status = 'resolved', resolved_at = ?1, updated_at = ?1 WHERE id = ?2",
+                        )
+                        .bind(&now_str)
+                        .bind(inc_id)
+                        .execute(&self.pool)
+                        .await;
+                        g = self.state.write().await;
                     }
                 }
             }
@@ -977,8 +1197,12 @@ impl TrafficWatcherService {
     async fn poll_network_io(&self, cfg: &TrafficWatcherConfig) {
         let stats = self.docker.container_network_bytes().await;
         let now = Instant::now();
+        let active_names: std::collections::HashSet<String> =
+            stats.iter().map(|(n, _, _, _)| n.clone()).collect();
         let mut g = self.state.write().await;
         g.last_net_at = Some(now);
+        g.prev_net.retain(|k, _| active_names.contains(k));
+        g.live_net.retain(|k, _| active_names.contains(k));
         let mut spikes = Vec::new();
         for (name, _id, rx, tx) in stats {
             if let Some((prev_t, prev_rx, prev_tx)) = g.prev_net.insert(name.clone(), (now, rx, tx)) {
@@ -1006,6 +1230,7 @@ impl TrafficWatcherService {
                 rx_mb_s,
                 cfg.net_rx_burst_mb_per_sec,
                 "alert_only",
+                cfg.alert_cooldown_mins,
             )
             .await;
         }
@@ -1024,8 +1249,10 @@ impl TrafficWatcherService {
         metric_value: f64,
         baseline_value: f64,
         action_taken: &str,
+        cooldown_mins: u64,
     ) {
-        let now_str = Utc::now().to_rfc3339();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
         let existing = sqlx::query_as::<_, TrafficIncidentRow>(
             "SELECT * FROM traffic_incidents WHERE rule_kind = ?1 AND client_ip = ?2 AND project_slug = ?3 AND status != 'resolved' ORDER BY created_at DESC LIMIT 1",
         )
@@ -1051,7 +1278,18 @@ impl TrafficWatcherService {
                 .bind(row.id)
                 .execute(&self.pool)
                 .await;
-                (row.id, false)
+                let cooled = if action_taken == "ip_banned" {
+                    false
+                } else {
+                    match row.last_notified_at.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
+                        None => true,
+                        Some(prev) => {
+                            now.signed_duration_since(prev.with_timezone(&Utc))
+                                >= chrono::Duration::minutes(cooldown_mins.max(1) as i64)
+                        }
+                    }
+                };
+                (row.id, cooled)
             }
             None => {
                 let res = sqlx::query(
@@ -1077,7 +1315,13 @@ impl TrafficWatcherService {
                 .bind(&now_str)
                 .execute(&self.pool)
                 .await;
-                (res.map(|r| r.last_insert_rowid()).unwrap_or(0), true)
+                match res {
+                    Ok(r) => (r.last_insert_rowid(), true),
+                    Err(e) => {
+                        tracing::error!(error = %e, "Failed to persist traffic incident");
+                        return;
+                    }
+                }
             }
         };
 
@@ -1132,10 +1376,12 @@ impl TrafficWatcherService {
 
     pub async fn get_app_history(&self, slug: &str, hours: i64) -> Vec<TrafficSampleRow> {
         let since = (Utc::now() - chrono::Duration::hours(hours.clamp(1, 168))).to_rfc3339();
+        let prefix = format!("{}-%", slug);
         sqlx::query_as::<_, TrafficSampleRow>(
-            "SELECT recorded_at, scope, kind, requests_per_min, errors_4xx, errors_5xx, rate_limited_429, rx_bytes_per_sec, tx_bytes_per_sec FROM traffic_samples WHERE scope = ?1 AND recorded_at >= ?2 ORDER BY recorded_at ASC",
+            "SELECT recorded_at, scope, kind, requests_per_min, errors_4xx, errors_5xx, rate_limited_429, rx_bytes_per_sec, tx_bytes_per_sec FROM traffic_samples WHERE (scope = ?1 OR scope LIKE ?2) AND recorded_at >= ?3 ORDER BY recorded_at ASC",
         )
         .bind(slug)
+        .bind(&prefix)
         .bind(&since)
         .fetch_all(&self.pool)
         .await
@@ -1150,7 +1396,12 @@ impl TrafficWatcherService {
         let allowlist_strs: Vec<String> = allowlist.iter().map(|a| a.cidr_or_ip.clone()).collect();
         let banned_set: std::collections::HashSet<String> =
             active_bans.iter().map(|b| b.ip.clone()).collect();
-        let open_incidents = self.list_incidents(Some("open")).await;
+        let open_incidents: Vec<TrafficIncidentRow> = self
+            .list_incidents(None)
+            .await
+            .into_iter()
+            .filter(|i| i.status != "resolved")
+            .collect();
 
         let projects: Vec<(String, String, String)> =
             sqlx::query_as("SELECT slug, name, compose_mode FROM projects ORDER BY name ASC")
@@ -1247,7 +1498,7 @@ impl TrafficWatcherService {
             let mut e5 = 0u32;
             let mut e429 = 0u32;
             for (rk, (tr, t4, t5, t429)) in &route_map {
-                if rk == &slug || rk.starts_with(&format!("{}-", slug)) || rk.contains(&slug) {
+                if route_matches_project_slug(rk, &slug) {
                     rpm += tr;
                     e4 += t4;
                     e5 += t5;
@@ -1262,7 +1513,7 @@ impl TrafficWatcherService {
             let mut rx = 0.0_f64;
             let mut tx = 0.0_f64;
             for (cname, (nrx, ntx)) in &net_map {
-                if cname.contains(&slug) {
+                if route_matches_project_slug(cname, &slug) {
                     rx += nrx;
                     tx += ntx;
                 }
@@ -1457,9 +1708,22 @@ pub fn parse_cidr_match(ip: IpAddr, entry: &str) -> bool {
         let Ok(net_ip) = IpAddr::from_str(addr_str.trim()) else {
             return false;
         };
-        match (candidate, net_ip) {
-            (IpAddr::V4(a), IpAddr::V4(n)) => ipv4_in_cidr(a, n, prefix),
-            (IpAddr::V6(a), IpAddr::V6(n)) => ipv6_in_cidr(a, n, prefix),
+        let (norm_net, norm_prefix) = match net_ip {
+            IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    if prefix < 96 {
+                        return false;
+                    }
+                    (IpAddr::V4(mapped), prefix - 96)
+                } else {
+                    (net_ip, prefix)
+                }
+            }
+            IpAddr::V4(_) => (net_ip, prefix),
+        };
+        match (candidate, norm_net) {
+            (IpAddr::V4(a), IpAddr::V4(n)) => ipv4_in_cidr(a, n, norm_prefix),
+            (IpAddr::V6(a), IpAddr::V6(n)) => ipv6_in_cidr(a, n, norm_prefix),
             _ => false,
         }
     } else if let Ok(exact) = IpAddr::from_str(trimmed) {
@@ -1855,6 +2119,44 @@ mod tests {
         assert_eq!(next_tail_read_offset(Some(5000), 1200), 0); // rotated/truncated
         assert_eq!(next_tail_read_offset(Some(5000), 8000), 5000); // normal append
         assert_eq!(next_tail_read_offset(None, 8000), 8000); // first attach seeks to EOF
+    }
+
+    #[test]
+    fn test_parse_cidr_match_ipv4_mapped_ipv6_and_normalize_ip() {
+        let mapped_allow = "::ffff:198.51.100.0/120";
+        assert!(parse_cidr_match(IpAddr::from_str("198.51.100.42").unwrap(), mapped_allow));
+        assert!(parse_cidr_match(IpAddr::from_str("::ffff:198.51.100.42").unwrap(), mapped_allow));
+        assert_eq!(
+            normalize_ip_canonical(IpAddr::from_str("::ffff:203.0.113.42").unwrap()),
+            "203.0.113.42"
+        );
+    }
+
+    #[test]
+    fn test_split_complete_lines_preserves_partial_tail() {
+        let buf = b"{\"a\":1}\n{\"b\":2}\n{\"c\":";
+        let (complete, consumed) = split_complete_json_bytes(buf, false);
+        assert_eq!(consumed, b"{\"a\":1}\n{\"b\":2}\n".len());
+        assert_eq!(complete, "{\"a\":1}\n{\"b\":2}\n");
+    }
+
+    #[test]
+    fn test_route_matches_project_slug_strictly() {
+        assert!(route_matches_project_slug("api", "api"));
+        assert!(route_matches_project_slug("api-root", "api"));
+        assert!(route_matches_project_slug("api-v2", "api"));
+        assert!(!route_matches_project_slug("my-api", "api"));
+        assert!(!route_matches_project_slug("whatsapp", "app"));
+        assert!(!route_matches_project_slug("myapp", "app"));
+    }
+
+    #[test]
+    fn test_should_allow_ban_update_prevents_shortening_operator_ban() {
+        let op_exp = "2026-12-28T06:00:00Z";
+        let shorter = "2026-12-27T07:00:00Z";
+        let longer = "2026-12-29T06:00:00Z";
+        assert_eq!(merge_ban_expiry("operator", Some(op_exp), "hermes_agent", shorter), op_exp);
+        assert_eq!(merge_ban_expiry("operator", Some(op_exp), "hermes_agent", longer), longer);
     }
 
     #[tokio::test]

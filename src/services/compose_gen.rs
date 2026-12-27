@@ -68,6 +68,42 @@ fn push_ratelimit_labels(yaml: &mut String, router_id: &str, rl: &RateLimitOptio
     ));
 }
 
+fn strip_yaml_inline_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && in_double {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+        } else if b == b'"' && !in_single {
+            in_double = !in_double;
+        } else if b == b'#' && !in_single && !in_double {
+            if i == 0 || bytes[i - 1].is_ascii_whitespace() {
+                return s[..i].trim_end();
+            }
+        }
+        i += 1;
+    }
+    s.trim_end()
+}
+
+fn unquote_yaml_scalar(s: &str) -> String {
+    let t = strip_yaml_inline_comment(s.trim()).trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        t[1..t.len() - 1].trim().to_string()
+    } else {
+        t.to_string()
+    }
+}
+
 pub fn generate_ratelimit_override_yaml(
     compose_yaml: &str,
     rl: &RateLimitOptions,
@@ -75,48 +111,93 @@ pub fn generate_ratelimit_override_yaml(
     if !rl.enabled {
         return None;
     }
-    let router_re = Regex::new(r"traefik\.http\.routers\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)(?:=(.*))?").ok()?;
     let mut in_services = false;
+    let mut service_indent: Option<usize> = None;
     let mut current_svc: Option<String> = None;
+    let mut labels_indent: Option<usize> = None;
     let mut svc_routers: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
 
     for line in compose_yaml.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        let no_comment = strip_yaml_inline_comment(line);
+        let trimmed = no_comment.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let indent = line.len() - line.trim_start().len();
+        let indent = no_comment.len() - no_comment.trim_start().len();
+
         if indent == 0 {
             in_services = trimmed == "services:";
+            service_indent = None;
             current_svc = None;
+            labels_indent = None;
             continue;
         }
         if !in_services {
             continue;
         }
-        if indent == 2 && trimmed.ends_with(':') {
-            let name = trimmed.trim_end_matches(':').trim().trim_matches('"').trim_matches('\'');
-            if !name.is_empty() {
-                current_svc = Some(name.to_string());
+
+        if let Some(lbl_ind) = labels_indent {
+            if indent <= lbl_ind {
+                labels_indent = None;
             }
+        }
+
+        if let Some(svc_ind) = service_indent {
+            if indent == svc_ind && trimmed.ends_with(':') {
+                let name = unquote_yaml_scalar(trimmed.trim_end_matches(':'));
+                current_svc = if name.is_empty() { None } else { Some(name) };
+                labels_indent = None;
+                continue;
+            }
+            if indent < svc_ind {
+                service_indent = None;
+                current_svc = None;
+                labels_indent = None;
+            }
+        } else if trimmed.ends_with(':') {
+            service_indent = Some(indent);
+            let name = unquote_yaml_scalar(trimmed.trim_end_matches(':'));
+            current_svc = if name.is_empty() { None } else { Some(name) };
+            labels_indent = None;
             continue;
         }
-        if let Some(svc) = &current_svc {
-            if let Some(caps) = router_re.captures(trimmed) {
-                let router_id = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                let prop = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-                let val = caps
-                    .get(3)
-                    .map(|m| m.as_str().trim().trim_matches('"').trim_matches('\''))
-                    .unwrap_or("");
-                if !router_id.is_empty() {
+
+        if current_svc.is_some() && trimmed == "labels:" {
+            labels_indent = Some(indent);
+            continue;
+        }
+
+        if let (Some(svc), Some(_)) = (&current_svc, labels_indent) {
+            // Support both sequence "- key=val" and map "key: val"
+            let (key, val) = if let Some(rest) = trimmed.strip_prefix("- ") {
+                let inner = unquote_yaml_scalar(rest);
+                if let Some((k, v)) = inner.split_once('=') {
+                    (k.trim().to_string(), v.trim().to_string())
+                } else {
+                    continue;
+                }
+            } else if let Some((k, v)) = trimmed.split_once(':') {
+                (unquote_yaml_scalar(k), unquote_yaml_scalar(v))
+            } else {
+                continue;
+            };
+
+            if let Some(after) = key.strip_prefix("traefik.http.routers.") {
+                let mut parts = after.splitn(2, '.');
+                let router_id = parts.next().unwrap_or("");
+                let prop = parts.next().unwrap_or("");
+                if !router_id.is_empty()
+                    && router_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
                     let entry = svc_routers
                         .entry(svc.clone())
                         .or_default()
                         .entry(router_id.to_string())
                         .or_default();
                     if prop == "middlewares" && !val.is_empty() {
-                        *entry = val.to_string();
+                        *entry = val;
                     }
                 }
             }
@@ -585,6 +666,34 @@ mod tests {
         assert!(out.contains("traefik.http.routers.myweb.middlewares=auth@file,myweb-rl"));
 
         assert!(generate_ratelimit_override_yaml(custom, &RateLimitOptions { enabled: false, avg: 25, burst: 75 }).is_none());
+    }
+
+    #[test]
+    fn test_generate_ratelimit_override_map_style_comments_and_non_labels() {
+        let custom = r#"services: # main services
+    web: # frontend
+      image: nginx:alpine
+      environment:
+        - "NOTE=traefik.http.routers.fake.rule=Host(`x`)"
+      labels:
+        traefik.http.routers.webmap.middlewares: "auth@file" # keep auth
+        traefik.http.routers.webmap.rule: "Host(`b.example.com`)"
+    api:
+      image: node:20
+      labels:
+        - "traefik.http.routers.api.middlewares=cors@file" # require cors
+"#;
+        let rl = RateLimitOptions {
+            enabled: true,
+            avg: 15,
+            burst: 45,
+        };
+        let out = generate_ratelimit_override_yaml(custom, &rl).expect("override");
+        assert!(out.contains("traefik.http.routers.webmap.middlewares=auth@file,webmap-rl"));
+        assert!(out.contains("traefik.http.routers.api.middlewares=cors@file,api-rl"));
+        assert!(!out.contains("fake"));
+        assert!(!out.contains("# keep auth"));
+        assert!(!out.contains("# require cors"));
     }
 
     #[test]

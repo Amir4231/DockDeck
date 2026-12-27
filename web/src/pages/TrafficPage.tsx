@@ -154,13 +154,30 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
     return () => clearInterval(timer);
   }, [load]);
 
+  useEffect(() => {
+    if (!editingApp) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        activeAppRef.current = null;
+        setEditingApp(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editingApp]);
+
   const handleBanIp = async (ip: string, reason: string, durationMins = 30) => {
+    const clamped = Math.min(Math.max(Math.round(durationMins) || 30, 5), 1440);
     try {
       await apiFetch("/api/v1/traffic/bans", {
         method: "POST",
-        body: JSON.stringify({ ip, reason, duration_mins: durationMins }),
+        body: JSON.stringify({ ip, reason, duration_mins: clamped }),
       });
-      pushToast(`Temporarily banned ${ip} for ${durationMins}m`);
+      pushToast(
+        data?.bans_file_writable
+          ? `Temporarily banned ${ip} for ${clamped}m`
+          : `Recorded ban for ${ip} (${clamped}m) — connect Traefik ban file to enforce live`
+      );
       setBanIpInput("");
       setBanReasonInput("");
       await load();
@@ -242,14 +259,20 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
 
   const handleSaveAppPolicy = async () => {
     if (!editingApp) return;
+    const parsedAvg = Number(rlAvg);
+    const parsedBurst = Number(rlBurst);
+    if (!Number.isFinite(parsedAvg) || parsedAvg < 1 || !Number.isFinite(parsedBurst) || parsedBurst < 1) {
+      pushToast("Enter valid positive numbers for Average and Burst rate limits", "error");
+      return;
+    }
     setSavingPolicy(true);
     try {
       await apiFetch(`/api/v1/traffic/policies/${encodeURIComponent(editingApp.project_slug)}`, {
         method: "PUT",
         body: JSON.stringify({
           rate_limit_enabled: rlEnabled,
-          rate_limit_avg: Number(rlAvg) || 20,
-          rate_limit_burst: Number(rlBurst) || 60,
+          rate_limit_avg: Math.round(parsedAvg),
+          rate_limit_burst: Math.round(parsedBurst),
           ip_ban_threshold_per_min: banRpm.trim() ? Number(banRpm) : 0,
           ip_ban_429_threshold_per_min: ban429.trim() ? Number(ban429) : 0,
           error_spike_percent: errPct.trim() ? Number(errPct) : 0,
@@ -257,6 +280,7 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
         }),
       });
       pushToast(`Saved rate limit for ${editingApp.name} — redeploy to apply Traefik labels`);
+      activeAppRef.current = null;
       setEditingApp(null);
       await load();
     } catch (e) {
@@ -407,9 +431,17 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
                 <div className="text-xs text-[var(--dd-muted)]">{inc.detail}</div>
               </div>
               <div className="flex items-center gap-2 flex-wrap shrink-0">
-                <Button variant="secondary" size="sm" onClick={() => handleIncidentAction(inc, "acknowledge")}>
-                  Acknowledge
-                </Button>
+                {inc.rule_kind === "ip_flood" && inc.client_ip && !data.active_bans.some((b) => b.ip === inc.client_ip) && (
+                  <Button variant="danger" size="sm" onClick={() => handleBanIp(inc.client_ip, inc.detail, data.config.default_ban_duration_mins)}>
+                    <Ban size={12} className="shrink-0" />
+                    <span>Ban IP</span>
+                  </Button>
+                )}
+                {inc.status === "open" && (
+                  <Button variant="secondary" size="sm" onClick={() => handleIncidentAction(inc, "acknowledge")}>
+                    Acknowledge
+                  </Button>
+                )}
                 <Button variant="secondary" size="sm" onClick={() => handleIncidentAction(inc, "resolve")}>
                   <CheckCircle2 size={12} className="shrink-0" />
                   <span>Resolve</span>
@@ -528,7 +560,7 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
                     <span>{item.errors_4xx}/{item.errors_5xx}/{item.rate_limited_429} err</span>
                   </div>
                   {!item.is_protected && (
-                    <div className="pt-2 border-t border-[var(--dd-border)] grid grid-cols-2 gap-2">
+                    <div className={`pt-2 border-t border-[var(--dd-border)] grid gap-2 ${item.is_banned ? "grid-cols-1" : "grid-cols-2"}`}>
                       {!item.is_banned && (
                         <Button variant="danger" size="sm" className="justify-center" onClick={() => handleBanIp(item.ip, "Manual ban", 30)}>
                           Ban 30m
@@ -586,7 +618,7 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
             </div>
           </Frame>
 
-          <Frame className="overflow-x-auto">
+          <Frame className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[var(--dd-well)] border-b border-[var(--dd-border)] text-[11px] font-mono uppercase tracking-wider text-[var(--dd-muted)]">
@@ -622,12 +654,33 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
               </tbody>
             </table>
           </Frame>
+
+          <div className="block md:hidden divide-y divide-[var(--dd-border)] rounded-xl border border-[var(--dd-border)] bg-[var(--dd-surface)] overflow-hidden">
+            {filteredBans.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[var(--dd-muted)]">No active IP bans.</div>
+            ) : (
+              filteredBans.map((b) => (
+                <div key={b.id} className="p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-[var(--dd-ink)]">{b.ip}</span>
+                    <LedgerTag variant={b.source === "auto_flood" ? "crimson" : "amber"}>{formatBanSource(b.source)}</LedgerTag>
+                  </div>
+                  <div className="text-xs text-[var(--dd-muted)] break-words">{b.reason}</div>
+                  <div className="pt-2 border-t border-[var(--dd-border)] flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono tabular-nums text-[var(--dd-muted)]">{formatExpiry(b.expires_at)}</span>
+                    <Button variant="success" size="sm" onClick={() => handleUnbanIp(b.ip)}>Unban</Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 
       {/* App Rate Limits */}
       {tab === "apps" && (
-        <Frame className="overflow-x-auto">
+        <>
+        <Frame className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-[var(--dd-well)] border-b border-[var(--dd-border)] text-[11px] font-mono uppercase tracking-wider text-[var(--dd-muted)]">
@@ -681,6 +734,31 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
             </tbody>
           </table>
         </Frame>
+
+        <div className="block md:hidden divide-y divide-[var(--dd-border)] rounded-xl border border-[var(--dd-border)] bg-[var(--dd-surface)] overflow-hidden">
+          {filteredApps.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[var(--dd-muted)]">No deployed apps found.</div>
+          ) : (
+            filteredApps.map((app) => (
+              <div key={app.project_slug} className="p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[var(--dd-ink)] truncate">{app.name}</div>
+                    <div className="text-[11px] font-mono text-[var(--dd-muted)]">{app.requests_per_min} rpm · {app.error_percent.toFixed(1)}% err</div>
+                  </div>
+                  <LedgerTag variant={app.policy.rate_limit_enabled !== 0 ? "teal" : "slate"} className="shrink-0">
+                    {app.policy.rate_limit_enabled !== 0 ? `${app.policy.rate_limit_avg}/s` : "Off"}
+                  </LedgerTag>
+                </div>
+                <div className="pt-2 border-t border-[var(--dd-border)] flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[var(--dd-muted)]">
+                  <span>{formatBytes(app.rx_bytes_per_sec)}/s RX · {formatBytes(app.tx_bytes_per_sec)}/s TX</span>
+                  <Button variant="secondary" size="sm" onClick={() => openAppModal(app)}>Configure</Button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+        </>
       )}
 
       {/* Allowlist */}
@@ -795,14 +873,32 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
 
       {/* Per-App Rate Limit Modal */}
       {editingApp && (
-        <div className="fixed inset-0 z-50 bg-[#141418]/65 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-[#141418]/65 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              activeAppRef.current = null;
+              setEditingApp(null);
+            }
+          }}
+        >
           <div className="w-full max-w-lg rounded-xl border border-[var(--dd-border-strong)] bg-[var(--dd-surface)] shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
             <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--dd-border)]">
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-[var(--dd-ink)] truncate">{editingApp.name}</div>
                 <div className="text-[11px] text-[var(--dd-muted)]">Per-app Traefik rate limit &amp; anomaly policy</div>
               </div>
-              <button type="button" onClick={() => setEditingApp(null)} className="text-[var(--dd-muted)] hover:text-[var(--dd-ink)] cursor-pointer shrink-0">
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => {
+                  activeAppRef.current = null;
+                  setEditingApp(null);
+                }}
+                className="text-[var(--dd-muted)] hover:text-[var(--dd-ink)] cursor-pointer shrink-0"
+              >
                 <X size={16} />
               </button>
             </div>
@@ -843,7 +939,16 @@ export function TrafficPage({ onRefreshShell }: { onRefreshShell?: () => void })
               </p>
             </div>
             <div className="px-4 py-3 border-t border-[var(--dd-border)] bg-[var(--dd-well)] flex justify-end gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setEditingApp(null)}>Cancel</Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  activeAppRef.current = null;
+                  setEditingApp(null);
+                }}
+              >
+                Cancel
+              </Button>
               <Button variant="primary" size="sm" disabled={savingPolicy} onClick={handleSaveAppPolicy}>
                 {savingPolicy ? "Saving..." : "Save Policy"}
               </Button>

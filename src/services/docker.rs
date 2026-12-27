@@ -880,41 +880,53 @@ impl DockerService {
             return Vec::new();
         };
 
-        let mut out = Vec::with_capacity(containers.len());
-        for c in containers {
-            let Some(id) = c.id else { continue };
-            let name = c
-                .names
-                .as_ref()
-                .and_then(|ns| ns.first())
-                .cloned()
-                .unwrap_or_else(|| id.chars().take(12).collect())
-                .trim()
-                .trim_start_matches('/')
-                .to_string();
-            let mut stream = client.stats(
-                &id,
-                Some(StatsOptions {
-                    stream: false,
-                    one_shot: true,
-                }),
-            );
-            let Ok(Some(Ok(stat))) =
-                tokio::time::timeout(Duration::from_secs(3), stream.next()).await
-            else {
-                continue;
-            };
-            let mut rx: u64 = 0;
-            let mut tx: u64 = 0;
-            if let Some(nets) = stat.networks {
-                for iface in nets.values() {
-                    rx = rx.saturating_add(iface.rx_bytes);
-                    tx = tx.saturating_add(iface.tx_bytes);
+        let items: Vec<(String, String)> = containers
+            .into_iter()
+            .filter_map(|c| {
+                let id = c.id?;
+                let name = c
+                    .names
+                    .as_ref()
+                    .and_then(|ns| ns.first())
+                    .cloned()
+                    .unwrap_or_else(|| id.chars().take(12).collect())
+                    .trim()
+                    .trim_start_matches('/')
+                    .to_string();
+                Some((name, id))
+            })
+            .collect();
+
+        futures_util::stream::iter(items.into_iter().map(|(name, id)| {
+            let cli = client.clone();
+            async move {
+                let mut stream = cli.stats(
+                    &id,
+                    Some(StatsOptions {
+                        stream: false,
+                        one_shot: true,
+                    }),
+                );
+                let Ok(Some(Ok(stat))) =
+                    tokio::time::timeout(Duration::from_secs(3), stream.next()).await
+                else {
+                    return None;
+                };
+                let mut rx: u64 = 0;
+                let mut tx: u64 = 0;
+                if let Some(nets) = stat.networks {
+                    for iface in nets.values() {
+                        rx = rx.saturating_add(iface.rx_bytes);
+                        tx = tx.saturating_add(iface.tx_bytes);
+                    }
                 }
+                Some((name, id, rx, tx))
             }
-            out.push((name, id, rx, tx));
-        }
-        out
+        }))
+        .buffer_unordered(8)
+        .filter_map(|res| async move { res })
+        .collect()
+        .await
     }
 
     pub async fn list_containers_with_sizes(&self) -> Result<Vec<ContainerStorageRaw>> {
@@ -1462,13 +1474,16 @@ impl DockerService {
 }
 
 fn resolve_compose_files(project_dir: &Path) -> Vec<&'static str> {
+    let mut files = vec!["compose.yml"];
     if project_dir.join("compose.override.yml").is_file() {
-        vec!["compose.yml", "compose.override.yml"]
+        files.push("compose.override.yml");
     } else if project_dir.join("compose.override.yaml").is_file() {
-        vec!["compose.yml", "compose.override.yaml"]
-    } else {
-        vec!["compose.yml"]
+        files.push("compose.override.yaml");
     }
+    if project_dir.join("dockdeck.ratelimit.override.yml").is_file() {
+        files.push("dockdeck.ratelimit.override.yml");
+    }
+    files
 }
 
 fn format_last_health_log(health: &bollard::models::Health) -> String {
@@ -1516,6 +1531,12 @@ mod tests {
         assert_eq!(
             resolve_compose_files(&dir),
             vec!["compose.yml", "compose.override.yml"]
+        );
+
+        std::fs::write(dir.join("dockdeck.ratelimit.override.yml"), "services:\n").unwrap();
+        assert_eq!(
+            resolve_compose_files(&dir),
+            vec!["compose.yml", "compose.override.yml", "dockdeck.ratelimit.override.yml"]
         );
 
         let _ = std::fs::remove_dir_all(&dir);
