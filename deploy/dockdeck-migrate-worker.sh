@@ -18,6 +18,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -37,7 +38,7 @@ STANDBY_FLAG = MIG_DIR / "standby.flag"
 ROLLBACK_FILE = MIG_DIR / "rollback-state.json"
 RUN_ROOT = Path("/run/dockdeck-migrate")
 LOCK_FILE = RUN_ROOT / "lock"
-CANCEL_FLAG = RUN_ROOT / "cancel.flag"
+ACTIVE_JOB_FILE = RUN_ROOT / "active-job"
 SERVICE_FILE = Path("/etc/systemd/system/homelab-panel.service")
 ENV_FILE = DATA_DIR / ".env"
 
@@ -53,11 +54,14 @@ STAGES_TEMPLATE = [
     ("install_base", "Install Docker, Traefik deps & Tailscale"),
     ("preseed_images", "Pre-pull & stream Docker images"),
     ("stop_and_snapshot", "Stop old apps & snapshot SQLite"),
-    ("stream_transfer", "Stream data & volumes over SSH"),
+    ("stream_transfer", "Stream data, compose & volumes over SSH"),
     ("apply_domain_and_tailscale", "Apply domain, Cloudflare & Tailscale"),
-    ("start_and_verify", "Start target stack & verify health"),
+    ("start_and_verify", "Start target stacks & verify health"),
     ("finalize_cutover", "Finalize cutover & lock standby"),
 ]
+
+ALLOWED_VOL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+ALLOWED_UNIT_NAME = re.compile(r"^[A-Za-z0-9@._-]{1,120}\.(service|timer)$")
 
 
 def utc_now():
@@ -80,26 +84,40 @@ def read_panel_owner():
     return user, group
 
 
-def chown_panel(path):
+def chown_panel(path, mode=None):
     user, group = read_panel_owner()
     try:
         shutil.chown(str(path), user=user, group=group)
     except Exception:
         pass
+    if mode is not None:
+        try:
+            os.chmod(str(path), mode)
+        except Exception:
+            pass
+
+
+def atomic_write_json(path, data, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    chown_panel(tmp, mode=mode)
+    tmp.replace(path)
 
 
 def ensure_mig_dir():
     MIG_DIR.mkdir(parents=True, exist_ok=True)
-    chown_panel(MIG_DIR)
+    chown_panel(MIG_DIR, mode=0o750)
 
 
 def write_standby(active, reason=""):
     ensure_mig_dir()
     if active:
-        tmp = STANDBY_FLAG.with_suffix(".flag.tmp")
-        tmp.write_text(json.dumps({"active": True, "reason": reason, "updated_at": utc_now()}, indent=2))
-        tmp.replace(STANDBY_FLAG)
-        chown_panel(STANDBY_FLAG)
+        atomic_write_json(
+            STANDBY_FLAG,
+            {"active": True, "reason": reason, "updated_at": utc_now()},
+            mode=0o644,
+        )
     else:
         try:
             STANDBY_FLAG.unlink()
@@ -117,6 +135,32 @@ def read_env_value(key, default=""):
         if s.startswith(f"{key}="):
             return s.split("=", 1)[1].strip().strip('"').strip("'")
     return default
+
+
+def is_allowed_extra_dir(raw_path):
+    if not raw_path or ".." in raw_path or "\x00" in raw_path:
+        return False
+    p = Path(raw_path)
+    if not p.is_absolute() or p.is_symlink() or not p.is_dir():
+        return False
+    try:
+        resolved = str(p.resolve(strict=True))
+    except Exception:
+        return False
+    for prefix, excluded in [("/srv/", {"/srv/dockdeck", "/srv/apps"}), ("/opt/", {"/opt/containerd"})]:
+        if resolved.startswith(prefix):
+            rest = resolved[len(prefix):]
+            if rest and "/" not in rest and resolved not in excluded:
+                return True
+    return False
+
+
+def is_allowed_unit_name(name):
+    if not name or "/" in name or ".." in name:
+        return False
+    if name in ("homelab-panel.service", "dockdeck-battery-thresholds.service"):
+        return False
+    return bool(ALLOWED_UNIT_NAME.match(name))
 
 
 def dir_size_bytes(path_str):
@@ -184,6 +228,31 @@ def inspect_container(cid):
         return None
 
 
+def list_custom_networks():
+    if not docker_available():
+        return []
+    r = run_cmd(["docker", "network", "ls", "--format", "{{.Name}}"], timeout=10)
+    if r.returncode != 0:
+        return []
+    nets = []
+    for name in [x.strip() for x in r.stdout.decode(errors="ignore").splitlines() if x.strip()]:
+        if name in ("bridge", "host", "none"):
+            continue
+        ir = run_cmd(["docker", "network", "inspect", name], timeout=10)
+        if ir.returncode != 0:
+            continue
+        try:
+            info = json.loads(ir.stdout.decode(errors="ignore"))[0]
+            nets.append({
+                "name": name,
+                "driver": info.get("Driver") or "bridge",
+                "internal": bool(info.get("Internal", False)),
+            })
+        except Exception:
+            pass
+    return nets
+
+
 def is_dockdeck_managed_inspect(info):
     labels = (info.get("Config") or {}).get("Labels") or {}
     wd = labels.get("com.docker.compose.project.working_dir", "")
@@ -198,9 +267,9 @@ def detect_local_images(containers):
     local = {}
     for c in containers:
         img = c.get("Image", "").strip()
-        if not img:
+        if not img or img.startswith("sha256:"):
             continue
-        is_local = img.startswith("dockdeck/") or img.startswith("sha256:")
+        is_local = img.startswith("dockdeck/")
         if not is_local:
             r = run_cmd(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", img], timeout=8)
             if r.returncode == 0:
@@ -297,11 +366,119 @@ def detect_cloudflared():
     return res
 
 
+def generate_standalone_compose(info):
+    """Generates a deterministic docker-compose.yml (JSON-in-YAML compatible) from docker inspect for pure docker-run containers."""
+    name = (info.get("Name") or "app").lstrip("/")
+    cfg = info.get("Config") or {}
+    hcfg = info.get("HostConfig") or {}
+    net_settings = (info.get("NetworkSettings") or {}).get("Networks") or {}
+
+    svc = {
+        "image": cfg.get("Image", ""),
+        "container_name": name,
+        "restart": ((hcfg.get("RestartPolicy") or {}).get("Name") or "unless-stopped"),
+    }
+    if cfg.get("Env"):
+        svc["environment"] = list(cfg["Env"])
+    if cfg.get("User"):
+        svc["user"] = cfg["User"]
+    if cfg.get("WorkingDir"):
+        svc["working_dir"] = cfg["WorkingDir"]
+    if cfg.get("Entrypoint"):
+        svc["entrypoint"] = cfg["Entrypoint"]
+    if cfg.get("Cmd"):
+        svc["command"] = cfg["Cmd"]
+    if cfg.get("Labels"):
+        svc["labels"] = dict(cfg["Labels"])
+
+    ports = []
+    for cport, bindings in (hcfg.get("PortBindings") or {}).items():
+        if not bindings:
+            continue
+        for b in bindings:
+            hip = b.get("HostIp") or ""
+            hp = b.get("HostPort") or ""
+            if hp:
+                ports.append(f"{hip}:{hp}:{cport}" if hip else f"{hp}:{cport}")
+    if ports:
+        svc["ports"] = ports
+
+    volumes = []
+    for m in info.get("Mounts") or []:
+        mtype = m.get("Type")
+        dst = m.get("Destination")
+        rw = bool(m.get("RW", True))
+        suffix = "" if rw else ":ro"
+        if mtype == "volume" and m.get("Name"):
+            volumes.append(f"{m['Name']}:{dst}{suffix}")
+        elif mtype == "bind" and m.get("Source"):
+            volumes.append(f"{m['Source']}:{dst}{suffix}")
+    if volumes:
+        svc["volumes"] = volumes
+
+    networks_top = {}
+    svc_nets = []
+    for nname in sorted(net_settings.keys()):
+        if nname in ("bridge", "host", "none"):
+            if nname == "host":
+                svc["network_mode"] = "host"
+            continue
+        svc_nets.append(nname)
+        networks_top[nname] = {"external": True}
+    if svc_nets and "network_mode" not in svc:
+        svc["networks"] = svc_nets
+
+    compose_obj = {"services": {re.sub(r"[^a-zA-Z0-9_-]", "_", name): svc}}
+    if networks_top:
+        compose_obj["networks"] = networks_top
+    # Valid JSON is valid YAML 1.2 for Docker Compose v2 — zero escaping bugs!
+    return json.dumps(compose_obj, indent=2) + "\n"
+
+
+def rewrite_domain_text(text, old_domain, new_domain):
+    old_n = old_domain.strip().strip(".").lower()
+    new_n = new_domain.strip().strip(".").lower()
+    if not old_n or not new_n or old_n == new_n:
+        return text, False
+    pattern = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(old_n) + r"(?![A-Za-z0-9.-])", re.I)
+    new_text, count = pattern.subn(new_n, text)
+    return new_text, count > 0
+
+
+def rewrite_traefik_hosts_text(text, old_domain, new_domain, dual_host):
+    old_n = old_domain.strip().strip(".").lower()
+    new_n = new_domain.strip().strip(".").lower()
+    if not old_n or not new_n or old_n == new_n:
+        return text, []
+    mappings = []
+    host_re = re.compile(r"Host\(`([A-Za-z0-9._-]+)`\)")
+    out_lines = []
+    for line in text.splitlines(keepends=True):
+        if "Host(`" not in line:
+            out_lines.append(line)
+            continue
+        def _rep(m):
+            host = m.group(1)
+            hl = host.lower()
+            if hl != old_n and not hl.endswith("." + old_n):
+                return m.group(0)
+            nh, changed = rewrite_domain_text(host, old_n, new_n)
+            if not changed:
+                return m.group(0)
+            if dual_host and f"Host(`{nh}`)" in line:
+                return m.group(0)
+            pair = (hl, nh)
+            if pair not in mappings:
+                mappings.append(pair)
+            return f"Host(`{nh}`) || Host(`{host}`)" if dual_host else f"Host(`{nh}`)"
+        out_lines.append(host_re.sub(_rep, line))
+    return "".join(out_lines), mappings
+
+
 def cmd_scan():
     items = []
     total = 0
 
-    # 1. DockDeck Core (locked ON)
     core_size = dir_size_bytes("/srv/dockdeck")
     items.append({
         "id": "dockdeck_core",
@@ -314,7 +491,6 @@ def cmd_scan():
     })
     total += core_size
 
-    # 2. Managed Apps
     apps_size = dir_size_bytes("/srv/apps")
     if Path("/srv/apps").exists():
         items.append({
@@ -328,13 +504,12 @@ def cmd_scan():
         })
         total += apps_size
 
-    # 3. Docker Volumes
     containers = list_containers(all_containers=True)
     if docker_available():
         vr = run_cmd(["docker", "volume", "ls", "--format", "{{.Name}}"], timeout=10)
         if vr.returncode == 0:
             for vname in [x.strip() for x in vr.stdout.decode(errors="ignore").splitlines() if x.strip()]:
-                if re.fullmatch(r"[0-9a-f]{64}", vname):
+                if re.fullmatch(r"[0-9a-f]{64}", vname) or not ALLOWED_VOL_NAME.match(vname):
                     continue
                 mp = f"/var/lib/docker/volumes/{vname}/_data"
                 vsize = dir_size_bytes(mp)
@@ -349,18 +524,17 @@ def cmd_scan():
                 })
                 total += vsize
 
-    # 4. Standalone Containers (Traefik, cloudflared, etc.)
-    standalone_seen = set()
     for c in containers:
         cid = c.get("ID", "")
         name = c.get("Names", "")
+        if not ALLOWED_VOL_NAME.match(name):
+            continue
         info = inspect_container(cid)
         if not info or is_dockdeck_managed_inspect(info):
             continue
-        standalone_seen.add(name)
         labels = (info.get("Config") or {}).get("Labels") or {}
         wd = labels.get("com.docker.compose.project.working_dir", "")
-        detail = f"Compose: {wd}" if wd else f"Image: {c.get('Image', '')} (docker run spec reconstructed)"
+        detail = f"Compose: {wd}" if wd else f"Image: {c.get('Image', '')} (Compose spec reconstructed)"
         extra_size = dir_size_bytes(wd) if (wd and not wd.startswith("/srv/apps") and not wd.startswith("/srv/dockdeck")) else 0
         items.append({
             "id": f"ctr:{name}",
@@ -373,7 +547,6 @@ def cmd_scan():
         })
         total += extra_size
 
-    # 5. Local-only Docker images (dockdeck/* and non-pullable)
     local_imgs = detect_local_images(containers)
     local_imgs_bytes = sum(local_imgs.values())
     if local_imgs:
@@ -388,7 +561,6 @@ def cmd_scan():
         })
         total += local_imgs_bytes
 
-    # 6. Cloudflare Tunnel host config (if present)
     cfd = detect_cloudflared()
     if cfd["systemd"] or cfd["config_paths"]:
         cf_size = sum(dir_size_bytes(p) for p in cfd["config_paths"])
@@ -403,7 +575,6 @@ def cmd_scan():
         })
         total += cf_size
 
-    # 7. Hermes Agent
     hermes_paths = detect_hermes_paths()
     hermes_units = detect_hermes_units()
     if hermes_paths or hermes_units:
@@ -419,7 +590,6 @@ def cmd_scan():
         })
         total += hsize
 
-    # 8. Host extras: crontabs, custom /srv/*, /opt/*, custom systemd units
     cron_spool = Path("/var/spool/cron/crontabs")
     if cron_spool.is_dir() and any(cron_spool.iterdir()):
         items.append({
@@ -435,22 +605,21 @@ def cmd_scan():
         if not base.is_dir():
             continue
         for entry in sorted(base.iterdir()):
-            if not entry.is_dir():
+            if not is_allowed_extra_dir(str(entry)):
                 continue
-            if str(entry) in {"/srv/dockdeck", "/srv/apps", "/opt/containerd"}:
-                continue
-            sz = dir_size_bytes(str(entry))
             items.append({
                 "id": f"dir:{entry}",
                 "category": "extras",
                 "label": f"Directory: {entry}",
                 "detail": "Custom host directory",
-                "size_bytes": sz,
+                "size_bytes": dir_size_bytes(str(entry)),
                 "locked": False,
                 "selected_by_default": False,
             })
     for unit_path in detect_custom_systemd_units():
         name = Path(unit_path).name
+        if not is_allowed_unit_name(name):
+            continue
         items.append({
             "id": f"unit:{name}",
             "category": "extras",
@@ -472,13 +641,13 @@ def cmd_scan():
 
 
 def ssh_with_password_pty(cmd, password, timeout=45):
-    """Runs ssh (or scp/key-install) feeding password over a PTY so password never appears in argv."""
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp(cmd[0], cmd)
     buf = b""
     sent = False
     deadline = time.time() + timeout
+    timed_out = False
     try:
         while time.time() < deadline:
             r, _, _ = select.select([fd], [], [], 0.25)
@@ -495,13 +664,28 @@ def ssh_with_password_pty(cmd, password, timeout=45):
                     os.write(fd, (password + "\n").encode())
                     sent = True
                     buf = b""
-        _, status = os.waitpid(pid, 0)
-        code = os.waitstatus_to_exitcode(status)
+        else:
+            timed_out = True
     finally:
         try:
             os.close(fd)
         except OSError:
             pass
+
+    if timed_out:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            time.sleep(0.5)
+            wp, status = os.waitpid(pid, os.WNOHANG)
+            if wp == 0:
+                os.kill(pid, signal.SIGKILL)
+                _, status = os.waitpid(pid, 0)
+        except Exception:
+            status = 124 << 8
+        return 124, "SSH password prompt timed out"
+
+    _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
     return code, buf.decode(errors="ignore")
 
 
@@ -512,8 +696,8 @@ def bootstrap_temp_key(host, port, user, password, work_dir):
     run_cmd(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", tag, "-f", str(key_path)], check=True, timeout=15)
     pub = (work_dir / "id_ed25519.pub").read_text().strip()
     remote_script = (
-        "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; "
-        f"grep -qF '{tag}' ~/.ssh/authorized_keys || echo '{pub}' >> ~/.ssh/authorized_keys; echo KEY_OK"
+        "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys; "
+        f"grep -qF {shlex.quote(tag)} ~/.ssh/authorized_keys || printf '%s\\n' {shlex.quote(pub)} >> ~/.ssh/authorized_keys; echo KEY_OK"
     )
     ssh_cmd = [
         "ssh",
@@ -532,7 +716,7 @@ def bootstrap_temp_key(host, port, user, password, work_dir):
     fp = ""
     if known_hosts.exists():
         fr = run_cmd(["ssh-keygen", "-lf", str(known_hosts)], timeout=5)
-        if fr.returncode == 0:
+        if fr.returncode == 0 and fr.stdout.strip():
             fp = fr.stdout.decode(errors="ignore").strip().splitlines()[0]
     return key_path, known_hosts, tag, fp
 
@@ -561,21 +745,23 @@ def ssh_exec(host, port, user, key_path, known_hosts, remote_cmd, timeout=300, s
 
 
 def remove_temp_key(host, port, user, key_path, known_hosts, tag):
-    if not key_path or not key_path.exists():
+    if not key_path or not key_path.exists() or not tag:
         return
+    qtag = shlex.quote(tag)
+    cmd = (
+        f"if [ -f ~/.ssh/authorized_keys ]; then "
+        f"(grep -vF {qtag} ~/.ssh/authorized_keys > ~/.ssh/authorized_keys.tmp || [ $? -eq 1 ]) "
+        f"&& chmod 600 ~/.ssh/authorized_keys.tmp "
+        f"&& mv -f ~/.ssh/authorized_keys.tmp ~/.ssh/authorized_keys; fi"
+    )
     try:
-        ssh_exec(
-            host, port, user, key_path, known_hosts,
-            f"if [ -f ~/.ssh/authorized_keys ]; then grep -vF '{tag}' ~/.ssh/authorized_keys > ~/.ssh/authorized_keys.tmp && mv ~/.ssh/authorized_keys.tmp ~/.ssh/authorized_keys; fi",
-            timeout=15,
-        )
+        ssh_exec(host, port, user, key_path, known_hosts, cmd, timeout=15)
     except Exception:
         pass
 
 
-def gather_target_facts(host, port, user, key_path, known_hosts, password):
-    probe_script = r"""
-set -e
+def gather_target_facts(host, port, user, key_path, known_hosts):
+    probe_script = r"""set -e
 OS_ID=$(. /etc/os-release 2>/dev/null && echo "$ID" || echo "unknown")
 OS_NAME=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || uname -s)
 ARCH=$(uname -m)
@@ -589,14 +775,14 @@ SUDO_OK=$( [ "$(id -u)" -eq 0 ] || sudo -n true 2>/dev/null && echo true || echo
 printf '{"os_id":"%s","os_name":"%s","arch":"%s","cpu_cores":%s,"ram_total_mb":%s,"disk_free_bytes":%s,"docker_installed":%s,"dockdeck_exists":%s,"internet_ok":%s,"sudo_nopass":%s}\n' \
   "$OS_ID" "$OS_NAME" "$ARCH" "$CPU" "$RAM_MB" "$DISK_FREE" "$HAS_DOCKER" "$HAS_DOCKDECK" "$NET_OK" "$SUDO_OK"
 """
-    r = ssh_exec(host, port, user, key_path, known_hosts, f"sh -c {json.dumps(probe_script)}", timeout=30)
+    r = ssh_exec(host, port, user, key_path, known_hosts, "sh -s", timeout=30, stdin_bytes=probe_script.encode())
     if r.returncode != 0:
         raise RuntimeError("Target system probe failed: " + r.stderr.decode(errors="ignore").strip())
     facts = json.loads(r.stdout.decode(errors="ignore").strip().splitlines()[-1])
-    if not facts.get("sudo_nopass") and user != "root":
-        sr = ssh_exec(host, port, user, key_path, known_hosts, "sudo -S -p '' true", timeout=15, stdin_bytes=(password + "\n").encode())
-        if sr.returncode != 0:
-            raise RuntimeError(f"User '{user}' does not have root/sudo access on the target VPS.")
+    if user != "root" and not facts.get("sudo_nopass"):
+        raise RuntimeError(
+            f"User '{user}' requires a sudo password. Use SSH user 'root' or temporarily grant NOPASSWD sudo for migration."
+        )
     return facts
 
 
@@ -609,6 +795,9 @@ def cmd_preflight():
     required_bytes = int(req.get("required_bytes", 0))
     required_with_headroom = int(required_bytes * 1.5) + (2 * 1024 * 1024 * 1024)
 
+    def _redact(s):
+        return s.replace(password, "[REDACTED]") if (password and len(password) >= 4) else s
+
     with tempfile.TemporaryDirectory(prefix="dd-pf-", dir="/run" if Path("/run").is_dir() else None) as td:
         wd = Path(td)
         os.chmod(wd, 0o700)
@@ -617,7 +806,7 @@ def cmd_preflight():
         tag = ""
         try:
             key_path, known_hosts, tag, fp = bootstrap_temp_key(host, port, user, password, wd)
-            facts = gather_target_facts(host, port, user, key_path, known_hosts, password)
+            facts = gather_target_facts(host, port, user, key_path, known_hosts)
             warnings = []
             ok = True
             if facts["os_id"] not in ("debian", "ubuntu"):
@@ -655,7 +844,7 @@ def cmd_preflight():
                 "error": None if ok else "; ".join(warnings),
             }))
         except Exception as e:
-            print(json.dumps({"ok": False, "error": str(e), "warnings": []}))
+            print(json.dumps({"ok": False, "error": _redact(str(e)), "warnings": []}))
         finally:
             remove_temp_key(host, port, user, key_path, known_hosts, tag)
 
@@ -677,12 +866,15 @@ def cf_request(method, path, token, payload=None):
             return json.loads(body)
         except Exception:
             return {"success": False, "errors": [{"message": f"HTTP {e.code}: {body[:200]}"}]}
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return {"success": False, "errors": [{"message": f"Network error talking to Cloudflare API: {e}"}]}
 
 
 def find_local_tunnel_id():
-    for base in ["/etc/cloudflared", "/root/.cloudflared"] + [
-        str(p / ".cloudflared") for p in Path("/home").iterdir() if p.is_dir()
-    ] if Path("/home").is_dir() else ["/etc/cloudflared", "/root/.cloudflared"]:
+    bases = ["/etc/cloudflared", "/root/.cloudflared"]
+    if Path("/home").is_dir():
+        bases += [str(p / ".cloudflared") for p in Path("/home").iterdir() if p.is_dir()]
+    for base in bases:
         bp = Path(base)
         if not bp.is_dir():
             continue
@@ -718,16 +910,18 @@ def sync_cloudflare_dns(new_domain, old_domain, dual_host, token, hostnames):
             "nameservers": nameservers,
             "updated_records": [],
             "tunnel_updated": False,
-            "message": f"Set these 2 nameservers in Exabytes Client Area, then click Re-check / Sync DNS once active.",
+            "message": "Set these 2 nameservers in Exabytes Client Area, then click Re-check / Sync DNS once active.",
         }
     tunnel_id = find_local_tunnel_id()
     updated = []
     tunnel_updated = False
+    clean_new_hosts = sorted({
+        h.strip().lower() for h in hostnames
+        if h.strip() and (h.strip().lower() == new_domain or h.strip().lower().endswith(f".{new_domain}"))
+    })
     if tunnel_id:
         cname_target = f"{tunnel_id}.cfargotunnel.com"
-        for hn in sorted(set(h.strip().lower() for h in hostnames if h.strip())):
-            if not (hn == new_domain or hn.endswith(f".{new_domain}")):
-                continue
+        for hn in clean_new_hosts:
             existing = cf_request("GET", f"/zones/{zone_id}/dns_records?type=CNAME&name={urllib.parse.quote(hn)}", token)
             recs = (existing.get("result") or []) if existing.get("success") else []
             body = {"type": "CNAME", "name": hn, "content": cname_target, "proxied": True, "ttl": 1}
@@ -744,21 +938,29 @@ def sync_cloudflare_dns(new_domain, old_domain, dual_host, token, hostnames):
                 catch_all = [r for r in ingress if not r.get("hostname")]
                 named = [r for r in ingress if r.get("hostname")]
                 existing_hosts = {r["hostname"].lower() for r in named}
-                for hn in sorted(set(hostnames)):
-                    if hn.lower() not in existing_hosts:
+                for hn in clean_new_hosts:
+                    if hn not in existing_hosts:
                         named.append({"hostname": hn, "service": "http://traefik:80"})
                 if not dual_host and old_domain:
-                    named = [r for r in named if not (r["hostname"].lower() == old_domain or r["hostname"].lower().endswith(f".{old_domain}"))]
+                    named = [
+                        r for r in named
+                        if not (r["hostname"].lower() == old_domain or r["hostname"].lower().endswith(f".{old_domain}"))
+                    ]
                 if not catch_all:
                     catch_all = [{"service": "http_status:404"}]
-                up = cf_request("PUT", f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations", token, {"config": {"ingress": named + catch_all}})
+                up = cf_request(
+                    "PUT",
+                    f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations",
+                    token,
+                    {"config": {"ingress": named + catch_all}},
+                )
                 tunnel_updated = bool(up.get("success"))
     return {
         "zone_status": "active",
         "nameservers": nameservers,
         "updated_records": updated,
         "tunnel_updated": tunnel_updated,
-        "message": f"Synced {len(updated)} proxied CNAME record(s) on Cloudflare." if updated else "Zone is active on Cloudflare. Verify tunnel hostnames manually if tunnel ID was remote-only.",
+        "message": f"Synced {len(updated)} proxied CNAME record(s) on Cloudflare." if updated else "Zone is active on Cloudflare. Verify tunnel hostnames manually if tunnel ID uses TUNNEL_TOKEN.",
     }
 
 
@@ -774,12 +976,29 @@ def cmd_sync_dns():
     print(json.dumps(res))
 
 
+def order_stack_priority(label):
+    low = label.lower()
+    if any(k in low for k in ("postgres", "mariadb", "mysql", "mongo", "redis", "-db", "database")):
+        return 0
+    if "traefik" in low:
+        return 1
+    if "cloudflared" in low:
+        return 3
+    return 2
+
+
 class MigrationRunner:
     def __init__(self, job_id):
         self.job_id = job_id
         self.job_dir = RUN_ROOT / job_id
         self.job_file = self.job_dir / "job.json"
+        self.cancel_flag = self.job_dir / "cancel.flag"
         self.job = json.loads(self.job_file.read_text())
+        # Delete job.json immediately so secrets exist only in RAM after load
+        try:
+            self.job_file.unlink()
+        except FileNotFoundError:
+            pass
         self.secrets = [
             s for s in [
                 self.job.get("ssh_password", ""),
@@ -799,6 +1018,7 @@ class MigrationRunner:
         self.rewrite_env_urls = bool(self.job.get("rewrite_env_urls", True))
         self.cf_token = (self.job.get("cloudflare_token") or "").strip()
         self.ts_key = (self.job.get("tailscale_auth_key") or "").strip()
+        self.overwrite_existing = bool(self.job.get("overwrite_existing", False))
         self.key_path = None
         self.known_hosts = self.job_dir / "known_hosts"
         self.key_tag = ""
@@ -834,15 +1054,12 @@ class MigrationRunner:
         line = f"[{utc_now()}] {self.redact(msg)}\n"
         with open(LOG_FILE, "a") as f:
             f.write(line)
-        chown_panel(LOG_FILE)
+        chown_panel(LOG_FILE, mode=0o644)
 
     def save_status(self):
         ensure_mig_dir()
         self.state["updated_at"] = utc_now()
-        tmp = STATUS_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self.state, indent=2))
-        tmp.replace(STATUS_FILE)
-        chown_panel(STATUS_FILE)
+        atomic_write_json(STATUS_FILE, self.state, mode=0o644)
 
     def set_stage(self, stage_id, status, detail=""):
         self.state["current_stage"] = stage_id
@@ -862,45 +1079,175 @@ class MigrationRunner:
     def stream_tar_to_target(self, tar_args, remote_dest="/", label="files"):
         ssh_cmd = ssh_base_args(self.host, self.port, self.user, self.key_path, self.known_hosts)
         comp = "zstd" if shutil.which("zstd") else "gzip"
-        comp_flag = "-T0 -q" if comp == "zstd" else "-1"
+        comp_args = [comp, "-T0", "-q"] if comp == "zstd" else [comp, "-1"]
         decomp = "zstd -d -q" if comp == "zstd" else "gzip -d"
-        remote_cmd = f"{self.sudo_prefix()}sh -c '{decomp} | tar --numeric-owner -xpf - -C {remote_dest}'"
+        qdest = shlex.quote(remote_dest)
+        # Preserve numeric owner for Docker volumes; allow name-based mapping for home/crontab dirs
+        extract_flag = "--numeric-owner " if "--numeric-owner" in tar_args else ""
+        remote_inner = f"mkdir -p {qdest} && {decomp} | tar {extract_flag}-xpf - -C {qdest}"
+        remote_cmd = f"{self.sudo_prefix()}sh -c {shlex.quote(remote_inner)}"
         self.log(f"Streaming {label} via tar | {comp} | ssh...")
         tar_p = subprocess.Popen(tar_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        comp_p = subprocess.Popen([comp] + comp_flag.split(), stdin=tar_p.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        comp_p = subprocess.Popen(comp_args, stdin=tar_p.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         tar_p.stdout.close()
         ssh_p = subprocess.Popen(ssh_cmd + [remote_cmd], stdin=comp_p.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         comp_p.stdout.close()
         _, ssh_err = ssh_p.communicate(timeout=3600)
-        comp_p.wait(timeout=30)
-        tar_p.wait(timeout=30)
+        _, comp_err = comp_p.communicate(timeout=30)
+        _, tar_err = tar_p.communicate(timeout=30)
+        if tar_p.returncode not in (0, 1):
+            raise RuntimeError(f"Local tar failed for {label}: {tar_err.decode(errors='ignore').strip()}")
+        if comp_p.returncode != 0:
+            raise RuntimeError(f"Compression failed for {label}: {comp_err.decode(errors='ignore').strip()}")
         if ssh_p.returncode != 0:
             raise RuntimeError(f"SSH stream failed for {label}: {ssh_err.decode(errors='ignore').strip()}")
 
+    def stream_file_to_target(self, local_path, remote_path, mode="0644"):
+        ssh_cmd = ssh_base_args(self.host, self.port, self.user, self.key_path, self.known_hosts)
+        qremote = shlex.quote(remote_path)
+        qdir = shlex.quote(str(Path(remote_path).parent))
+        remote_inner = f"mkdir -p {qdir} && cat > {qremote} && chmod {shlex.quote(mode)} {qremote}"
+        remote_cmd = f"{self.sudo_prefix()}sh -c {shlex.quote(remote_inner)}"
+        with open(local_path, "rb") as f:
+            proc = subprocess.run(ssh_cmd + [remote_cmd], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Failed streaming file {local_path}: {proc.stderr.decode(errors='ignore').strip()}")
+
     def stop_target_safely(self):
-        script = f"""{self.sudo_prefix()}sh -c '
-set +e
+        script = """set -e
 systemctl stop cloudflared.service 2>/dev/null || true
 for u in /etc/systemd/system/*hermes*.service; do [ -f "$u" ] && systemctl stop "$(basename "$u")" 2>/dev/null || true; done
 systemctl stop homelab-panel.service 2>/dev/null || true
-docker ps -q | xargs -r docker stop -t 20 >/dev/null 2>&1 || true
+if command -v docker >/dev/null 2>&1; then
+  docker info >/dev/null 2>&1
+  RUNNING=$(docker ps -q)
+  if [ -n "$RUNNING" ]; then
+    docker stop -t 20 $RUNNING >/dev/null
+  fi
+  [ -z "$(docker ps -q)" ]
+fi
 echo TARGET_STOPPED_OK
-'"""
-        r = self.ssh(script, timeout=90)
-        return r.returncode == 0 and b"TARGET_STOPPED_OK" in r.stdout
+"""
+        try:
+            r = self.ssh(f"{self.sudo_prefix()}sh -s", timeout=90, stdin_bytes=script.encode())
+            return r.returncode == 0 and b"TARGET_STOPPED_OK" in r.stdout
+        except Exception:
+            return False
 
     def check_cancelled(self):
-        if CANCEL_FLAG.exists():
+        if self.cancel_flag.exists():
             try:
-                CANCEL_FLAG.unlink()
+                self.cancel_flag.unlink()
             except Exception:
                 pass
             raise RuntimeError("CANCELLED_BY_OPERATOR")
 
+    def rewrite_target_files_domain(self, target_compose_dirs):
+        py_script = """
+import json, pathlib, re, sys
+cfg = json.loads(sys.stdin.read())
+old_n = cfg["old_domain"].strip().strip(".").lower()
+new_n = cfg["new_domain"].strip().strip(".").lower()
+dual = bool(cfg["dual_host"])
+host_re = re.compile(r"Host\\(`([A-Za-z0-9._-]+)`\\)")
+dom_re = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(old_n) + r"(?![A-Za-z0-9.-])", re.I)
+
+def rewrite_traefik(text):
+    out = []
+    for line in text.splitlines(keepends=True):
+        if "Host(`" not in line:
+            out.append(line)
+            continue
+        def _rep(m):
+            h = m.group(1)
+            hl = h.lower()
+            if hl != old_n and not hl.endswith("." + old_n):
+                return m.group(0)
+            nh = dom_re.sub(new_n, h)
+            if dual and f"Host(`{nh}`)" in line:
+                return m.group(0)
+            return f"Host(`{nh}`) || Host(`{h}`)" if dual else f"Host(`{nh}`)"
+        out.append(host_re.sub(_rep, line))
+    return "".join(out)
+
+# Update .env DEFAULT_BASE_DOMAIN & PUBLIC_URL
+env_p = pathlib.Path("/srv/dockdeck/.env")
+if env_p.exists():
+    lines = env_p.read_text(errors="ignore").splitlines()
+    new_lines = []
+    for ln in lines:
+        if ln.startswith("DEFAULT_BASE_DOMAIN="):
+            new_lines.append(f"DEFAULT_BASE_DOMAIN={new_n}")
+        elif ln.startswith("PUBLIC_URL="):
+            val = ln.split("=", 1)[1]
+            new_lines.append("PUBLIC_URL=" + dom_re.sub(new_n, val))
+        else:
+            new_lines.append(ln)
+    env_p.write_text("\\n".join(new_lines) + "\\n")
+
+# Rewrite compose files & Traefik dynamic YAMLs
+yaml_files = []
+for d in cfg.get("compose_dirs", []):
+    dp = pathlib.Path(d)
+    for fn in ("compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml"):
+        fp = dp / fn
+        if fp.is_file():
+            yaml_files.append(fp)
+traefik_dir = pathlib.Path("/srv/dockdeck/traefik")
+if traefik_dir.is_dir():
+    yaml_files.extend(traefik_dir.glob("*.yml"))
+    yaml_files.extend(traefik_dir.glob("*.yaml"))
+for fp in yaml_files:
+    txt = fp.read_text(errors="ignore")
+    updated = rewrite_traefik(txt)
+    if updated != txt:
+        fp.write_text(updated)
+
+# Rewrite local cloudflared config.yml ingress hostnames (keep old alongside new if dual_host)
+for cf_base in ["/etc/cloudflared", "/root/.cloudflared"] + ([str(p / ".cloudflared") for p in pathlib.Path("/home").iterdir() if p.is_dir()] if pathlib.Path("/home").is_dir() else []):
+    cf_cfg = pathlib.Path(cf_base) / "config.yml"
+    if not cf_cfg.is_file():
+        continue
+    raw = cf_cfg.read_text(errors="ignore")
+    if old_n not in raw.lower():
+        continue
+    lines = raw.splitlines()
+    out = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        m = re.match(r"^(\\s*-\\s*hostname:\\s*)(\\S+)\\s*$", ln)
+        if m and (m.group(2).lower() == old_n or m.group(2).lower().endswith("." + old_n)):
+            nh = dom_re.sub(new_n, m.group(2))
+            out.append(f"{m.group(1)}{nh}")
+            if dual and i + 1 < len(lines):
+                out.append(lines[i + 1])
+                out.append(ln)
+                out.append(lines[i + 1])
+                i += 2
+                continue
+        else:
+            out.append(ln)
+        i += 1
+    cf_cfg.write_text("\\n".join(out) + "\\n")
+print("REWRITE_FILES_OK")
+"""
+        payload = json.dumps({
+            "old_domain": self.old_domain,
+            "new_domain": self.new_domain,
+            "dual_host": self.dual_host,
+            "compose_dirs": target_compose_dirs,
+        })
+        cmd = f"{self.sudo_prefix()}python3 -c {shlex.quote(py_script)}"
+        r = self.ssh(cmd, timeout=60, stdin_bytes=payload.encode())
+        if r.returncode != 0 or b"REWRITE_FILES_OK" not in r.stdout:
+            raise RuntimeError("Target file domain rewrite failed: " + r.stderr.decode(errors="ignore"))
+
     def run(self):
+        ensure_mig_dir()
         try:
             LOG_FILE.write_text("")
-            chown_panel(LOG_FILE)
+            chown_panel(LOG_FILE, mode=0o644)
         except Exception:
             pass
 
@@ -912,28 +1259,41 @@ echo TARGET_STOPPED_OK
                 self.host, self.port, self.user, self.password, self.job_dir
             )
             self.log(f"SSH key verified (fingerprint: {fp})")
-            gather_target_facts(self.host, self.port, self.user, self.key_path, self.known_hosts, self.password)
-            self.set_stage("bootstrap_ssh", "done", "Temp SSH key verified")
+            facts = gather_target_facts(self.host, self.port, self.user, self.key_path, self.known_hosts)
+            if facts["os_id"] not in ("debian", "ubuntu"):
+                raise RuntimeError(f"Unsupported OS '{facts['os_name']}' — Debian or Ubuntu is required.")
+            if facts["arch"] != "x86_64":
+                raise RuntimeError(f"Target architecture '{facts['arch']}' unsupported (requires x86_64).")
+            if facts["dockdeck_exists"] and not self.overwrite_existing:
+                raise RuntimeError("Existing DockDeck detected on target VPS. Confirm overwrite in Step 2 preflight.")
+            self.set_stage("bootstrap_ssh", "done", "Temp SSH key & target facts verified")
             self.check_cancelled()
 
             # Stage 2: install_base
-            self.set_stage("install_base", "running", "Installing base packages, Docker, Tailscale & user")
-            panel_user, _ = read_panel_owner()
+            self.set_stage("install_base", "running", "Installing Docker, base tools, Tailscale & networks")
+            panel_user, panel_group = read_panel_owner()
             cfd = detect_cloudflared()
             need_cf = "true" if cfd["systemd"] else "false"
+            custom_nets = list_custom_networks()
+            net_cmds = "\n".join(
+                f"docker network inspect {shlex.quote(n['name'])} >/dev/null 2>&1 || "
+                f"docker network create --driver {shlex.quote(n['driver'])} "
+                f"{'--internal ' if n['internal'] else ''}{shlex.quote(n['name'])} >/dev/null"
+                for n in custom_nets
+            )
             base_script = f"""set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq curl tar gzip zstd sqlite3 jq rsync ca-certificates openssl >/dev/null
-if ! id -u {panel_user} >/dev/null 2>&1; then
-  useradd -m -s /bin/bash {panel_user}
+if ! id -u {shlex.quote(panel_user)} >/dev/null 2>&1; then
+  useradd -m -s /bin/bash {shlex.quote(panel_user)}
 fi
 if ! command -v docker >/dev/null 2>&1; then
   curl -fsSL https://get.docker.com | sh >/dev/null
 fi
-usermod -aG docker {panel_user} 2>/dev/null || true
+usermod -aG docker {shlex.quote(panel_user)} 2>/dev/null || true
 if getent group systemd-journal >/dev/null 2>&1; then
-  usermod -aG systemd-journal {panel_user} 2>/dev/null || true
+  usermod -aG systemd-journal {shlex.quote(panel_user)} 2>/dev/null || true
 fi
 if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh >/dev/null
@@ -943,12 +1303,13 @@ if [ "{need_cf}" = "true" ] && ! command -v cloudflared >/dev/null 2>&1; then
   chmod 0755 /usr/local/bin/cloudflared
 fi
 docker network inspect proxy >/dev/null 2>&1 || docker network create proxy >/dev/null
+{net_cmds}
 echo BASE_OK
 """
             r = self.ssh(f"{self.sudo_prefix()}sh -s", timeout=900, stdin_bytes=base_script.encode())
             if r.returncode != 0 or b"BASE_OK" not in r.stdout:
                 raise RuntimeError("Target base install failed: " + r.stderr.decode(errors="ignore")[-400:])
-            self.log("Base stack ready on target VPS (Docker, Compose, Tailscale, zstd, sqlite3)")
+            self.log(f"Base stack ready ({len(custom_nets)} custom Docker network(s) ensured)")
             self.set_stage("install_base", "done", "Docker & base stack ready")
             self.check_cancelled()
 
@@ -958,29 +1319,41 @@ echo BASE_OK
             local_imgs = detect_local_images(containers)
             pull_imgs = sorted({
                 c.get("Image", "").strip() for c in containers
-                if c.get("Image", "").strip() and c.get("Image", "").strip() not in local_imgs and not c.get("Image", "").startswith("sha256:")
+                if c.get("Image", "").strip()
+                and c.get("Image", "").strip() not in local_imgs
+                and not c.get("Image", "").startswith("sha256:")
             })
             if pull_imgs:
                 self.log(f"Pre-pulling {len(pull_imgs)} registry image(s) on target before downtime...")
-                pull_script = "\n".join(f"docker pull {json.dumps(img)} || true" for img in pull_imgs)
+                pull_script = "\n".join(f"docker pull {shlex.quote(img)} || true" for img in pull_imgs)
                 self.ssh(f"{self.sudo_prefix()}sh -s", timeout=1200, stdin_bytes=pull_script.encode())
             if local_imgs and ("local_images" in self.selected or not self.selected):
                 img_list = sorted(local_imgs.keys())
                 self.log(f"Streaming {len(img_list)} local-only image(s) via docker save | ssh docker load...")
                 ssh_cmd = ssh_base_args(self.host, self.port, self.user, self.key_path, self.known_hosts)
                 comp = "zstd" if shutil.which("zstd") else "gzip"
-                comp_flag = ["-T0", "-q"] if comp == "zstd" else ["-1"]
+                comp_args = [comp, "-T0", "-q"] if comp == "zstd" else [comp, "-1"]
                 decomp = "zstd -d -q" if comp == "zstd" else "gzip -d"
                 p1 = subprocess.Popen(["docker", "save"] + img_list, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                p2 = subprocess.Popen([comp] + comp_flag, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                p2 = subprocess.Popen(comp_args, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 p1.stdout.close()
-                p3 = subprocess.Popen(ssh_cmd + [f"{self.sudo_prefix()}sh -c '{decomp} | docker load'"], stdin=p2.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                remote_inner = f"{decomp} | docker load"
+                p3 = subprocess.Popen(
+                    ssh_cmd + [f"{self.sudo_prefix()}sh -c {shlex.quote(remote_inner)}"],
+                    stdin=p2.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
                 p2.stdout.close()
                 _, err3 = p3.communicate(timeout=2400)
-                p2.wait(timeout=30)
-                p1.wait(timeout=30)
+                _, err2 = p2.communicate(timeout=30)
+                _, err1 = p1.communicate(timeout=30)
+                if p1.returncode != 0:
+                    raise RuntimeError("docker save failed: " + err1.decode(errors="ignore"))
+                if p2.returncode != 0:
+                    raise RuntimeError("Image compression failed: " + err2.decode(errors="ignore"))
                 if p3.returncode != 0:
-                    raise RuntimeError("Local Docker image stream failed: " + err3.decode(errors="ignore"))
+                    raise RuntimeError("Target docker load failed: " + err3.decode(errors="ignore"))
             self.set_stage("preseed_images", "done", f"Pre-seeded {len(pull_imgs)} pulled + {len(local_imgs)} local image(s)")
             self.check_cancelled()
 
@@ -993,34 +1366,76 @@ echo BASE_OK
             hermes_units = detect_hermes_units()
             hermes_active = [Path(u).name for u in hermes_units if run_cmd(["systemctl", "is-active", Path(u).name]).returncode == 0]
             cfd_active = run_cmd(["systemctl", "is-active", "cloudflared.service"]).returncode == 0
+
             restart_policies = {}
+            compose_dirs_to_start = set()
+            standalone_compose_dirs = set()
+            standalone_reconstructed = {}
+            standalone_binds = set()
+
             for cname in running_names:
                 info = inspect_container(cname)
-                if info:
-                    pol = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name", "")
-                    if pol:
-                        restart_policies[cname] = pol
-            ROLLBACK_FILE.write_text(json.dumps({
-                "job_id": self.job_id,
-                "running_containers": running_names,
-                "restart_policies": restart_policies,
-                "hermes_active": hermes_active,
-                "cloudflared_active": cfd_active,
-                "created_at": utc_now(),
-            }, indent=2))
-            chown_panel(ROLLBACK_FILE)
+                if not info:
+                    continue
+                pol = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name", "")
+                if pol:
+                    restart_policies[cname] = pol
+                labels = (info.get("Config") or {}).get("Labels") or {}
+                wd = labels.get("com.docker.compose.project.working_dir", "")
+                if is_dockdeck_managed_inspect(info):
+                    if wd and Path(wd).is_dir() and "dockdeck_apps" in self.selected:
+                        compose_dirs_to_start.add(wd)
+                elif f"ctr:{cname}" in self.selected:
+                    if wd and Path(wd).is_dir():
+                        compose_dirs_to_start.add(wd)
+                        if not wd.startswith("/srv/apps") and not wd.startswith("/srv/dockdeck"):
+                            standalone_compose_dirs.add(wd)
+                    else:
+                        gen_dir = f"/srv/dockdeck/migrated-standalone/{cname}"
+                        standalone_reconstructed[cname] = (gen_dir, generate_standalone_compose(info))
+                        compose_dirs_to_start.add(gen_dir)
+                    for m in info.get("Mounts") or []:
+                        if m.get("Type") == "bind" and m.get("Source"):
+                            src = m["Source"]
+                            if (
+                                src not in ("/var/run/docker.sock", "/etc/localtime", "/etc/timezone")
+                                and not src.startswith("/srv/apps")
+                                and not src.startswith("/srv/dockdeck")
+                                and not src.startswith("/var/lib/tailscale")
+                                and Path(src).exists()
+                            ):
+                                standalone_binds.add(src)
+
+            atomic_write_json(
+                ROLLBACK_FILE,
+                {
+                    "job_id": self.job_id,
+                    "running_containers": running_names,
+                    "restart_policies": restart_policies,
+                    "hermes_active": hermes_active,
+                    "cloudflared_active": cfd_active,
+                    "created_at": utc_now(),
+                },
+                mode=0o644,
+            )
 
             # Stop cloudflared -> hermes -> apps/standalone -> DBs
             if cfd_active:
                 run_cmd(["systemctl", "stop", "cloudflared.service"], timeout=20)
+            cf_ctr = cfd.get("container")
+            if cf_ctr and cf_ctr in running_names:
+                run_cmd(["docker", "stop", "-t", "20", cf_ctr], timeout=40)
             for hu in hermes_active:
                 run_cmd(["systemctl", "stop", hu], timeout=20)
-            if running_names:
-                self.log(f"Stopping {len(running_names)} running container(s) cleanly (timeout 30s)...")
-                run_cmd(["docker", "stop", "-t", "30"] + running_names, timeout=180)
+            remaining = [n for n in running_names if n != cf_ctr]
+            if remaining:
+                self.log(f"Stopping {len(remaining)} running container(s) cleanly (timeout 30s)...")
+                sr_stop = run_cmd(["docker", "stop", "-t", "30"] + remaining, timeout=180)
+                if sr_stop.returncode != 0:
+                    raise RuntimeError("Failed stopping source containers cleanly: " + sr_stop.stderr.decode(errors="ignore"))
 
             snap_db = self.job_dir / "dockdeck-snapshot.db"
-            sr = run_cmd(["sqlite3", str(DATA_DIR / "dockdeck.db"), f"VACUUM INTO '{snap_db}'"], timeout=120)
+            sr = run_cmd(["sqlite3", str(DATA_DIR / "dockdeck.db"), f"VACUUM INTO {shlex.quote(str(snap_db))}"], timeout=120)
             if sr.returncode != 0:
                 raise RuntimeError("SQLite VACUUM INTO snapshot failed: " + sr.stderr.decode(errors="ignore"))
             ic = run_cmd(["sqlite3", str(snap_db), "PRAGMA integrity_check;"], timeout=60)
@@ -1028,9 +1443,10 @@ echo BASE_OK
                 raise RuntimeError("Snapshot SQLite integrity check failed!")
             self.log("Consistent SQLite snapshot created and passed integrity check")
             self.set_stage("stop_and_snapshot", "done", f"Stopped {len(running_names)} containers & verified SQLite")
+            self.check_cancelled()
 
             # Stage 5: stream_transfer
-            self.set_stage("stream_transfer", "running", "Streaming DockDeck, apps, volumes & extras over SSH")
+            self.set_stage("stream_transfer", "running", "Streaming DockDeck, compose stacks, volumes & extras")
             core_paths = [
                 "/usr/local/bin/dockdeck",
                 "/usr/local/bin/dockdeck-doctor",
@@ -1043,23 +1459,31 @@ echo BASE_OK
             if (DATA_DIR / "traefik").exists():
                 core_paths.append("/srv/dockdeck/traefik")
             existing_core = [p for p in core_paths if Path(p).exists()]
-            self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-"] + existing_core, "/", "DockDeck core")
-            # Upload snapshot DB directly to /srv/dockdeck/dockdeck.db
-            ssh_cmd = ssh_base_args(self.host, self.port, self.user, self.key_path, self.known_hosts)
-            with open(snap_db, "rb") as f:
-                dr = run_cmd(ssh_cmd + [f"{self.sudo_prefix()}sh -c 'mkdir -p /srv/dockdeck && cat > /srv/dockdeck/dockdeck.db && chmod 0644 /srv/dockdeck/dockdeck.db'"], timeout=600, stdin_bytes=f.read())
-            if dr.returncode != 0:
-                raise RuntimeError("Failed transferring SQLite snapshot: " + dr.stderr.decode(errors="ignore"))
+            self.stream_tar_to_target(["tar", "-cf", "-"] + existing_core, "/", "DockDeck core")
+
+            # Remove stale target WAL/SHM before streaming consistent snapshot DB
+            self.ssh(f"{self.sudo_prefix()}rm -f /srv/dockdeck/dockdeck.db-wal /srv/dockdeck/dockdeck.db-shm", timeout=15)
+            self.stream_file_to_target(snap_db, "/srv/dockdeck/dockdeck.db", mode="0644")
 
             if "dockdeck_apps" in self.selected and Path("/srv/apps").exists():
                 self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-", "/srv/apps"], "/", "/srv/apps")
 
-            # Named volumes
-            selected_vols = [s[4:] for s in self.selected if s.startswith("vol:")]
+            # Standalone Compose dirs & external bind mounts
+            if standalone_compose_dirs:
+                self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-"] + sorted(standalone_compose_dirs), "/", "standalone compose dirs")
+            if standalone_binds:
+                self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-"] + sorted(standalone_binds), "/", "standalone bind mounts")
+            for cname, (gen_dir, yaml_text) in standalone_reconstructed.items():
+                tmp_yaml = self.job_dir / f"standalone-{cname}.yml"
+                tmp_yaml.write_text(yaml_text)
+                self.stream_file_to_target(tmp_yaml, f"{gen_dir}/docker-compose.yml", mode="0644")
+
+            # Named volumes (validated!)
+            selected_vols = [s[4:] for s in self.selected if s.startswith("vol:") and ALLOWED_VOL_NAME.match(s[4:])]
             for vname in selected_vols:
                 mp = f"/var/lib/docker/volumes/{vname}/_data"
                 if Path(mp).exists():
-                    self.ssh(f"{self.sudo_prefix()}docker volume create {json.dumps(vname)} >/dev/null", timeout=20)
+                    self.ssh(f"{self.sudo_prefix()}docker volume create {shlex.quote(vname)} >/dev/null", timeout=20)
                     self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-", "-C", mp, "."], mp, f"volume {vname}")
 
             # Host cloudflared
@@ -1068,30 +1492,43 @@ echo BASE_OK
                 if cfd["systemd"] and Path("/etc/systemd/system/cloudflared.service").exists():
                     cf_paths.append("/etc/systemd/system/cloudflared.service")
                 if cf_paths:
-                    self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-"] + cf_paths, "/", "cloudflared")
+                    self.stream_tar_to_target(["tar", "-cf", "-"] + cf_paths, "/", "cloudflared")
 
-            # Hermes Agent
+            # Hermes Agent (name-based ownership to avoid Ubuntu UID 1000 collision!)
+            hermes_dirs = []
             if "hermes_agent" in self.selected:
-                hp = [p for p in detect_hermes_paths() + detect_hermes_units() if Path(p).exists()]
+                hermes_dirs = [p for p in detect_hermes_paths() if Path(p).exists()]
+                hp = hermes_dirs + [p for p in detect_hermes_units() if Path(p).exists()]
                 if hp:
-                    self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-"] + hp, "/", "Hermes Agent")
+                    self.stream_tar_to_target(["tar", "-cf", "-"] + hp, "/", "Hermes Agent")
+                for hd in hermes_dirs:
+                    if hd.startswith(f"/home/{panel_user}/"):
+                        self.ssh(f"{self.sudo_prefix()}chown -R {shlex.quote(panel_user)}:{shlex.quote(panel_group)} {shlex.quote(hd)}", timeout=60)
 
-            # Host extras
+            # Host extras (strict allowlist!)
             if "extra:crontabs" in self.selected and Path("/var/spool/cron/crontabs").exists():
-                self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-", "/var/spool/cron/crontabs"], "/", "crontabs")
-            extra_dirs = [s[4:] for s in self.selected if s.startswith("dir:") and Path(s[4:]).exists()]
+                self.stream_tar_to_target(["tar", "-cf", "-", "/var/spool/cron/crontabs"], "/", "crontabs")
+            extra_dirs = [s[4:] for s in self.selected if s.startswith("dir:") and is_allowed_extra_dir(s[4:])]
             if extra_dirs:
                 self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-"] + extra_dirs, "/", "extra directories")
-            extra_units = [f"/etc/systemd/system/{s[5:]}" for s in self.selected if s.startswith("unit:") and Path(f"/etc/systemd/system/{s[5:]}").exists()]
+            extra_units = [
+                f"/etc/systemd/system/{s[5:]}"
+                for s in self.selected
+                if s.startswith("unit:") and is_allowed_unit_name(s[5:]) and Path(f"/etc/systemd/system/{s[5:]}").is_file()
+            ]
             if extra_units:
-                self.stream_tar_to_target(["tar", "--numeric-owner", "-cf", "-"] + extra_units, "/", "custom systemd units")
+                self.stream_tar_to_target(["tar", "-cf", "-"] + extra_units, "/", "custom systemd units")
 
-            # Fix ownership on /srv/dockdeck & /srv/apps
-            self.ssh(f"{self.sudo_prefix()}chown -R {panel_user}:docker /srv/dockdeck /srv/apps", timeout=120)
-            self.set_stage("stream_transfer", "done", "All selected files & volumes streamed")
+            # Ensure DockDeck ownership on target
+            self.ssh(
+                f"{self.sudo_prefix()}chown -R {shlex.quote(panel_user)}:{shlex.quote(panel_group)} /srv/dockdeck /srv/apps",
+                timeout=120,
+            )
+            self.set_stage("stream_transfer", "done", "All selected files, compose stacks & volumes streamed")
+            self.check_cancelled()
 
             # Stage 6: apply_domain_and_tailscale
-            self.set_stage("apply_domain_and_tailscale", "running", "Applying domain rewrite & Tailscale")
+            self.set_stage("apply_domain_and_tailscale", "running", "Applying domain rewrite, DNS & Tailscale")
             dns_state = {
                 "mode": "keep",
                 "domain": self.old_domain,
@@ -1104,40 +1541,57 @@ echo BASE_OK
                 "message": "Kept existing domain and Cloudflare Tunnel unchanged.",
             }
             if self.domain_mode == "new" and self.new_domain:
-                flags = ["--db", "/srv/dockdeck/dockdeck.db", "--env", "/srv/dockdeck/.env", "--old", self.old_domain, "--new", self.new_domain]
+                flags = [
+                    "--db", "/srv/dockdeck/dockdeck.db",
+                    "--env", "/srv/dockdeck/.env",
+                    "--old", self.old_domain,
+                    "--new", self.new_domain,
+                ]
                 if self.dual_host:
                     flags.append("--dual-host")
                 if self.rewrite_env_urls:
                     flags.append("--rewrite-env-urls")
-                rw = self.ssh(f"{self.sudo_prefix()}/usr/local/bin/dockdeck migrate-rewrite-domain " + " ".join(json.dumps(x) for x in flags), timeout=60)
+                rw = self.ssh(
+                    f"{self.sudo_prefix()}/usr/local/bin/dockdeck migrate-rewrite-domain "
+                    + " ".join(shlex.quote(x) for x in flags),
+                    timeout=60,
+                )
                 if rw.returncode != 0:
-                    raise RuntimeError("Target domain rewrite failed: " + rw.stderr.decode(errors="ignore"))
+                    raise RuntimeError("Target DB domain rewrite failed: " + rw.stderr.decode(errors="ignore"))
                 report = json.loads(rw.stdout.decode(errors="ignore").strip().splitlines()[-1])
                 self.state["changed_env_keys"] = report.get("changed_env_keys") or []
                 mappings = report.get("host_mappings") or []
-                # Rewrite target /srv/dockdeck/.env DEFAULT_BASE_DOMAIN
-                env_py = f"""
-p='/srv/dockdeck/.env'
-s=open(p).read()
-import re
-s=re.sub(r'^DEFAULT_BASE_DOMAIN=.*$', 'DEFAULT_BASE_DOMAIN={self.new_domain}', s, flags=re.M)
-open(p,'w').write(s)
-"""
-                self.ssh(f"{self.sudo_prefix()}python3 -c {json.dumps(env_py)}", timeout=20)
+
+                # File-level rewrite: .env, compose.yml, Traefik dynamic YAML, local cloudflared config.yml
+                self.rewrite_target_files_domain(sorted(compose_dirs_to_start))
+
                 new_hosts = [m[1] for m in mappings if len(m) == 2]
                 if self.cf_token:
-                    cf_res = sync_cloudflare_dns(self.new_domain, self.old_domain, self.dual_host, self.cf_token, new_hosts)
-                    dns_state = {
-                        "mode": "synced" if cf_res["zone_status"] == "active" else ("pending_nameservers" if cf_res["zone_status"] == "pending" else "error"),
-                        "domain": self.new_domain,
-                        "old_domain": self.old_domain,
-                        "dual_host": self.dual_host,
-                        "nameservers": cf_res.get("nameservers") or [],
-                        "tunnel_id": find_local_tunnel_id(),
-                        "host_mappings": mappings,
-                        "updated_records": cf_res.get("updated_records") or [],
-                        "message": cf_res.get("message", ""),
-                    }
+                    try:
+                        cf_res = sync_cloudflare_dns(self.new_domain, self.old_domain, self.dual_host, self.cf_token, new_hosts)
+                        dns_state = {
+                            "mode": "synced" if cf_res["zone_status"] == "active" else ("pending_nameservers" if cf_res["zone_status"] == "pending" else "error"),
+                            "domain": self.new_domain,
+                            "old_domain": self.old_domain,
+                            "dual_host": self.dual_host,
+                            "nameservers": cf_res.get("nameservers") or [],
+                            "tunnel_id": find_local_tunnel_id(),
+                            "host_mappings": mappings,
+                            "updated_records": cf_res.get("updated_records") or [],
+                            "message": cf_res.get("message", ""),
+                        }
+                    except Exception as cf_err:
+                        dns_state = {
+                            "mode": "error",
+                            "domain": self.new_domain,
+                            "old_domain": self.old_domain,
+                            "dual_host": self.dual_host,
+                            "nameservers": [],
+                            "tunnel_id": find_local_tunnel_id(),
+                            "host_mappings": mappings,
+                            "updated_records": [],
+                            "message": f"Cloudflare sync skipped (cutover continued): {self.redact(cf_err)}",
+                        }
                 else:
                     dns_state = {
                         "mode": "manual_checklist",
@@ -1152,58 +1606,125 @@ open(p,'w').write(s)
                     }
             self.state["dns"] = dns_state
 
-            # Tailscale join or safe loopback bind
+            # Tailscale auth key passed via 0600 temp file (never argv!)
             ts_ip = ""
             if self.ts_key:
-                tr = self.ssh(f"{self.sudo_prefix()}tailscale up --authkey={json.dumps(self.ts_key)} --ssh=false >/dev/null 2>&1 && tailscale ip -4 | head -n1", timeout=60)
+                tmp_ts = self.job_dir / "ts.key"
+                tmp_ts.write_text(self.ts_key)
+                self.stream_file_to_target(tmp_ts, "/run/dockdeck-ts.key", mode="0600")
+                try:
+                    tmp_ts.unlink()
+                except FileNotFoundError:
+                    pass
+                tr = self.ssh(
+                    f"{self.sudo_prefix()}sh -c 'trap \"rm -f /run/dockdeck-ts.key\" EXIT; "
+                    f"tailscale up --authkey=file:/run/dockdeck-ts.key --ssh=false >/dev/null 2>&1 && "
+                    f"tailscale ip -4 | head -n1'",
+                    timeout=60,
+                )
                 if tr.returncode == 0:
                     ts_ip = tr.stdout.decode(errors="ignore").strip()
             bind_val = f"{ts_ip}:9000" if ts_ip else "127.0.0.1:9000"
-            bind_py = f"""
-p='/srv/dockdeck/.env'
-s=open(p).read()
-import re
-s=re.sub(r'^BIND_ADDR=.*$', 'BIND_ADDR={bind_val}', s, flags=re.M)
-s=re.sub(r'^PANEL_TAILSCALE_URL=.*$', 'PANEL_TAILSCALE_URL=http://{bind_val}', s, flags=re.M)
-open(p,'w').write(s)
-"""
-            self.ssh(f"{self.sudo_prefix()}python3 -c {json.dumps(bind_py)}", timeout=20)
+            bind_py = (
+                "import pathlib, re, sys\n"
+                "bv = sys.stdin.read().strip()\n"
+                "p = pathlib.Path('/srv/dockdeck/.env')\n"
+                "s = p.read_text(errors='ignore')\n"
+                "s = re.sub(r'^BIND_ADDR=.*$', f'BIND_ADDR={bv}', s, flags=re.M)\n"
+                "s = re.sub(r'^PANEL_TAILSCALE_URL=.*$', f'PANEL_TAILSCALE_URL=http://{bv}', s, flags=re.M)\n"
+                "p.write_text(s)\n"
+            )
+            br = self.ssh(
+                f"{self.sudo_prefix()}python3 -c {shlex.quote(bind_py)}",
+                timeout=20,
+                stdin_bytes=bind_val.encode(),
+            )
+            if br.returncode != 0:
+                raise RuntimeError("Failed updating target BIND_ADDR: " + br.stderr.decode(errors="ignore"))
             self.state["tailscale_ip"] = ts_ip
             self.state["target_panel_url"] = f"http://{bind_val}"
             if not ts_ip:
                 self.state["tailscale_login_hint"] = f"ssh -L 9000:127.0.0.1:9000 {self.user}@{self.host}  # then run: sudo tailscale up"
             self.set_stage("apply_domain_and_tailscale", "done", f"Panel bound to {bind_val}")
+            self.check_cancelled()
 
-            # Stage 7: start_and_verify
-            self.set_stage("start_and_verify", "running", "Starting target stack & verifying health")
+            # Stage 7: start_and_verify (REAL docker compose up -d + container checks!)
+            self.set_stage("start_and_verify", "running", "Starting target stacks & verifying health")
             self.target_started_services = True
-            start_script = f"""set -e
-systemctl daemon-reload
-systemctl enable homelab-panel.service >/dev/null 2>&1 || true
-systemctl restart homelab-panel.service
-"""
+            ordered_dirs = sorted(compose_dirs_to_start, key=order_stack_priority)
+            up_lines = ["set -e", "systemctl daemon-reload"]
+            for d in ordered_dirs:
+                up_lines.append(
+                    f"if [ -d {shlex.quote(d)} ]; then "
+                    f"(cd {shlex.quote(d)} && docker compose up -d --remove-orphans) || "
+                    f"(cd {shlex.quote(d)} && docker compose up -d); fi"
+                )
+            up_lines.append("systemctl enable homelab-panel.service >/dev/null 2>&1 || true")
+            up_lines.append("systemctl restart homelab-panel.service")
             for hu in hermes_active:
-                start_script += f"systemctl enable {hu} >/dev/null 2>&1 || true\nsystemctl start {hu} || true\n"
+                up_lines.append(f"systemctl enable {shlex.quote(hu)} >/dev/null 2>&1 || true")
+                up_lines.append(f"systemctl start {shlex.quote(hu)}")
             if cfd_active:
-                start_script += "systemctl enable cloudflared.service >/dev/null 2>&1 || true\nsystemctl start cloudflared.service || true\n"
-            # Start containers on target (databases/traefik first if named accordingly, then remaining)
-            db_names = [n for n in running_names if any(k in n.lower() for k in ("postgres", "mariadb", "mysql", "mongo", "redis", "db"))]
-            other_names = [n for n in running_names if n not in db_names]
-            for cname in db_names + other_names:
-                start_script += f"docker start {json.dumps(cname)} >/dev/null 2>&1 || true\n"
-            self.ssh(f"{self.sudo_prefix()}sh -s", timeout=300, stdin_bytes=start_script.encode())
+                up_lines.append("systemctl enable cloudflared.service >/dev/null 2>&1 || true")
+                up_lines.append("systemctl start cloudflared.service")
 
-            # Health check DockDeck API
+            sr_up = self.ssh(f"{self.sudo_prefix()}sh -s", timeout=420, stdin_bytes=("\n".join(up_lines) + "\n").encode())
+            if sr_up.returncode != 0:
+                raise RuntimeError("Target stack startup failed: " + sr_up.stderr.decode(errors="ignore")[-400:])
+
+            # Health check DockDeck API on its REAL bind address (fixes Tailscale IP mismatch!)
+            health_url = f"http://{bind_val}/api/v1/health"
             healthy = False
             for _ in range(18):
-                hc = self.ssh("curl -fsS --max-time 3 http://127.0.0.1:9000/api/v1/health || true", timeout=10)
+                hc = self.ssh(f"curl -fsS --max-time 3 {shlex.quote(health_url)} || true", timeout=10)
                 if b'"ok":true' in hc.stdout:
                     healthy = True
                     break
                 time.sleep(2)
             if not healthy:
-                raise RuntimeError("Target DockDeck health check (/api/v1/health) failed after 36 seconds.")
-            self.state["health_summary"].append("DockDeck API healthy (/api/v1/health ok:true)")
+                raise RuntimeError(f"Target DockDeck health check ({health_url}) failed after 36 seconds.")
+            self.state["health_summary"].append(f"DockDeck API healthy ({health_url})")
+
+            # Verify migrated containers are actually running
+            expected_ctrs = [
+                n for n in running_names
+                if (
+                    "dockdeck_apps" in self.selected
+                    or f"ctr:{n}" in self.selected
+                    or n in standalone_reconstructed
+                )
+            ]
+            if expected_ctrs:
+                verify_py = (
+                    "import json, subprocess, sys\n"
+                    "names = json.loads(sys.stdin.read())\n"
+                    "bad = []\n"
+                    "for n in names:\n"
+                    "  r = subprocess.run(['docker','inspect','--format','{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}', n], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)\n"
+                    "  if r.returncode != 0:\n"
+                    "    bad.append(f'{n}:missing'); continue\n"
+                    "  running, hs = (r.stdout.strip().split('|',1)+['none'])[:2]\n"
+                    "  if running != 'true' or hs == 'unhealthy':\n"
+                    "    bad.append(f'{n}:{running}/{hs}')\n"
+                    "print(json.dumps(bad))\n"
+                )
+                vr = self.ssh(
+                    f"{self.sudo_prefix()}python3 -c {shlex.quote(verify_py)}",
+                    timeout=30,
+                    stdin_bytes=json.dumps(expected_ctrs).encode(),
+                )
+                if vr.returncode == 0 and vr.stdout.strip():
+                    bad = json.loads(vr.stdout.decode(errors="ignore").strip().splitlines()[-1])
+                    if bad:
+                        raise RuntimeError("Target container verification failed: " + ", ".join(bad))
+                self.state["health_summary"].append(f"Verified {len(expected_ctrs)} container(s) running on target")
+
+            for hu in hermes_active:
+                hr = self.ssh(f"systemctl is-active {shlex.quote(hu)}", timeout=10)
+                if hr.returncode != 0:
+                    raise RuntimeError(f"Hermes unit '{hu}' failed to reach active state on target.")
+                self.state["health_summary"].append(f"Hermes unit active ({hu})")
+
             self.set_stage("start_and_verify", "done", "Target health checks passed")
 
             # Stage 8: finalize_cutover
@@ -1229,18 +1750,26 @@ systemctl restart homelab-panel.service
                 if self.target_started_services:
                     if self.stop_target_safely():
                         self.log("Target services confirmed stopped; rolling back source server automatically.")
-                        do_rollback(force=True)
-                        self.state["status"] = "rolled_back"
-                        self.state["error"] = f"{err_msg} (target stopped safely; source restored)"
+                        try:
+                            do_rollback(force=True)
+                            self.state["status"] = "rolled_back"
+                            self.state["error"] = f"{err_msg} (target stopped safely; source restored)"
+                        except Exception as rb_err:
+                            self.state["status"] = "manual_intervention_required"
+                            self.state["error"] = f"{err_msg}; rollback error: {self.redact(rb_err)}"
                     else:
                         self.log("SAFE FENCE: Could not confirm target stopped! Halting in manual_intervention_required.")
                         self.state["status"] = "manual_intervention_required"
                         self.state["error"] = f"{err_msg} — Could not confirm target VPS stopped. Verify target is offline before forcing rollback."
                 else:
                     self.log("Target services were not started yet; rolling back source automatically.")
-                    do_rollback(force=True)
-                    self.state["status"] = "rolled_back"
-                    self.state["error"] = f"{err_msg} (source restored automatically)"
+                    try:
+                        do_rollback(force=True)
+                        self.state["status"] = "rolled_back"
+                        self.state["error"] = f"{err_msg} (source restored automatically)"
+                    except Exception as rb_err:
+                        self.state["status"] = "manual_intervention_required"
+                        self.state["error"] = f"{err_msg}; rollback error: {self.redact(rb_err)}"
             else:
                 self.state["status"] = "failed"
                 self.state["error"] = err_msg
@@ -1248,6 +1777,11 @@ systemctl restart homelab-panel.service
         finally:
             remove_temp_key(self.host, self.port, self.user, self.key_path, self.known_hosts, self.key_tag)
             shutil.rmtree(self.job_dir, ignore_errors=True)
+            try:
+                if ACTIVE_JOB_FILE.exists() and ACTIVE_JOB_FILE.read_text().strip() == self.job_id:
+                    ACTIVE_JOB_FILE.unlink()
+            except Exception:
+                pass
 
 
 def do_rollback(force=False):
@@ -1260,44 +1794,48 @@ def do_rollback(force=False):
             cur = {}
     if cur.get("status") == "manual_intervention_required" and not force:
         raise RuntimeError("Target VPS state is uncertain (manual_intervention_required). Confirm it is offline and use --force.")
+    errors = []
     if ROLLBACK_FILE.exists():
         rb = json.loads(ROLLBACK_FILE.read_text())
         policies = rb.get("restart_policies") or {}
         for cname, pol in policies.items():
             run_cmd(["docker", "update", f"--restart={pol}", cname], timeout=15)
-        running = rb.get("running_containers") or []
-        if running:
-            run_cmd(["docker", "start"] + running, timeout=180)
+        running = sorted(rb.get("running_containers") or [], key=order_stack_priority)
+        for cname in running:
+            sr = run_cmd(["docker", "start", cname], timeout=60)
+            if sr.returncode != 0:
+                errors.append(f"container {cname}: {sr.stderr.decode(errors='ignore').strip()}")
         for hu in rb.get("hermes_active") or []:
             run_cmd(["systemctl", "enable", hu], timeout=15)
-            run_cmd(["systemctl", "start", hu], timeout=20)
+            hr = run_cmd(["systemctl", "start", hu], timeout=20)
+            if hr.returncode != 0:
+                errors.append(f"service {hu}: {hr.stderr.decode(errors='ignore').strip()}")
         if rb.get("cloudflared_active"):
             run_cmd(["systemctl", "enable", "cloudflared.service"], timeout=15)
-            run_cmd(["systemctl", "start", "cloudflared.service"], timeout=20)
+            cr = run_cmd(["systemctl", "start", "cloudflared.service"], timeout=20)
+            if cr.returncode != 0:
+                errors.append(f"cloudflared: {cr.stderr.decode(errors='ignore').strip()}")
+    if errors:
+        raise RuntimeError("Partial rollback failure: " + "; ".join(errors))
     write_standby(False, "rollback")
     cur["status"] = "rolled_back"
     cur["standby_active"] = False
     cur["updated_at"] = utc_now()
-    tmp = STATUS_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cur, indent=2))
-    tmp.replace(STATUS_FILE)
-    chown_panel(STATUS_FILE)
+    atomic_write_json(STATUS_FILE, cur, mode=0o644)
 
 
 def cmd_run(job_id):
+    # flock is held continuously by /usr/bin/flock wrapping this process in dockdeck-sysctl-helper
     RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    with open(LOCK_FILE, "w") as lf:
-        try:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("Another migration job is already running", file=sys.stderr)
-            sys.exit(9)
-        MigrationRunner(job_id).run()
+    MigrationRunner(job_id).run()
 
 
 def cmd_cancel():
-    RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    CANCEL_FLAG.write_text(utc_now())
+    if ACTIVE_JOB_FILE.exists():
+        jid = ACTIVE_JOB_FILE.read_text().strip()
+        jdir = RUN_ROOT / jid
+        if jdir.is_dir():
+            (jdir / "cancel.flag").write_text(utc_now())
     print(json.dumps({"ok": True}))
 
 

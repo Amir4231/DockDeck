@@ -85,12 +85,15 @@ TMP_WORKER="$(mktemp)"
 if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/dockdeck-migrate-worker.sh" ]]; then
   cp "${SCRIPT_DIR}/dockdeck-migrate-worker.sh" "$TMP_WORKER"
 else
-  curl -fsSL "${REPO_RAW_BASE}/deploy/dockdeck-migrate-worker.sh" -o "$TMP_WORKER" || true
+  curl -fsSL "${REPO_RAW_BASE}/deploy/dockdeck-migrate-worker.sh" -o "$TMP_WORKER"
 fi
-if [[ -s "$TMP_WORKER" ]]; then
-  sed -i 's/\r$//' "$TMP_WORKER"
-  install -o root -g root -m 0755 "$TMP_WORKER" /usr/local/sbin/dockdeck-migrate-worker
+if [[ ! -s "$TMP_WORKER" ]]; then
+  rm -f "$TMP_WORKER"
+  echo "Failed to obtain dockdeck-migrate-worker.sh; aborting." >&2
+  exit 1
 fi
+sed -i 's/\r$//' "$TMP_WORKER"
+install -o root -g root -m 0755 "$TMP_WORKER" /usr/local/sbin/dockdeck-migrate-worker
 rm -f "$TMP_WORKER"
 
 TMP_SUDOERS="$(mktemp)"

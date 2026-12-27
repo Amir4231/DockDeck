@@ -329,16 +329,46 @@ pub fn validate_domain(domain: &str) -> AppResult<String> {
 }
 
 pub fn validate_job_selection(ids: &[String]) -> AppResult<Vec<String>> {
-    let re = Regex::new(r"^[A-Za-z0-9._:/@-]{1,180}$").expect("valid item id regex");
+    let name_re = Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").expect("valid name regex");
+    let unit_re = Regex::new(r"^[A-Za-z0-9@._-]{1,120}\.(service|timer)$").expect("valid unit regex");
     let mut out = Vec::with_capacity(ids.len());
     for raw in ids {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if !re.is_match(trimmed) || trimmed.contains("..") {
+        if trimmed.contains("..") {
             return Err(AppError::Validation(format!(
                 "Invalid inventory item identifier: {}",
+                trimmed
+            )));
+        }
+        let valid = match trimmed {
+            "dockdeck_core" | "dockdeck_apps" | "local_images" | "cloudflared_host"
+            | "hermes_agent" | "extra:crontabs" => true,
+            s if s.starts_with("vol:") => name_re.is_match(&s[4..]),
+            s if s.starts_with("ctr:") => name_re.is_match(&s[4..]),
+            s if s.starts_with("unit:") => {
+                let unit = &s[5..];
+                unit_re.is_match(unit)
+                    && unit != "homelab-panel.service"
+                    && unit != "dockdeck-battery-thresholds.service"
+            }
+            s if s.starts_with("dir:") => {
+                let path = &s[4..];
+                let allowed_srv = path
+                    .strip_prefix("/srv/")
+                    .is_some_and(|rest| !rest.contains('/') && !rest.is_empty() && rest != "dockdeck" && rest != "apps");
+                let allowed_opt = path
+                    .strip_prefix("/opt/")
+                    .is_some_and(|rest| !rest.contains('/') && !rest.is_empty() && rest != "containerd");
+                (allowed_srv || allowed_opt) && !path.contains('\0')
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(AppError::Validation(format!(
+                "Inventory item '{}' is not allowed",
                 trimmed
             )));
         }
@@ -554,6 +584,12 @@ impl MigrationService {
         };
         req.domain_mode = mode.to_string();
 
+        let safe_old_domain = if old_domain.trim().is_empty() {
+            String::new()
+        } else {
+            validate_domain(old_domain)?
+        };
+
         let payload = serde_json::json!({
             "target_host": req.target_host,
             "ssh_port": req.ssh_port,
@@ -561,7 +597,7 @@ impl MigrationService {
             "ssh_password": req.ssh_password,
             "selected_ids": req.selected_ids,
             "domain_mode": req.domain_mode,
-            "old_domain": old_domain,
+            "old_domain": safe_old_domain,
             "new_domain": req.new_domain,
             "dual_host": req.dual_host,
             "rewrite_env_urls": req.rewrite_env_urls,
@@ -599,6 +635,13 @@ impl MigrationService {
         if !req.old_domain.trim().is_empty() {
             req.old_domain = validate_domain(&req.old_domain)?;
         }
+        let mut clean_hosts = Vec::with_capacity(req.hostnames.len());
+        for h in &req.hostnames {
+            if !h.trim().is_empty() {
+                clean_hosts.push(validate_domain(h)?);
+            }
+        }
+        req.hostnames = clean_hosts;
         if req.cloudflare_token.trim().is_empty() {
             return Err(AppError::Validation(
                 "One-time Cloudflare API token is required to sync DNS".to_string(),
@@ -702,5 +745,44 @@ mod tests {
         assert!(!is_status_active("idle"));
         assert!(!is_status_active("failed"));
         assert!(!is_status_active("rolled_back"));
+    }
+
+    #[test]
+    fn test_validate_job_selection_enforces_strict_allowlist() {
+        let valid = vec![
+            "dockdeck_core".to_string(),
+            "dockdeck_apps".to_string(),
+            "local_images".to_string(),
+            "cloudflared_host".to_string(),
+            "hermes_agent".to_string(),
+            "extra:crontabs".to_string(),
+            "vol:postgres_data".to_string(),
+            "ctr:traefik".to_string(),
+            "dir:/srv/backups".to_string(),
+            "dir:/opt/mytool".to_string(),
+            "unit:my-app.service".to_string(),
+        ];
+        assert_eq!(validate_job_selection(&valid).unwrap().len(), valid.len());
+
+        for bad in [
+            "dir:/var/lib/tailscale",
+            "dir:/etc/ssh",
+            "dir:/etc",
+            "dir:/srv/dockdeck",
+            "dir:/srv/apps",
+            "dir:/opt/containerd",
+            "dir:/srv/nested/deep",
+            "dir:/srv/../etc",
+            "vol:foo/bar",
+            "unit:homelab-panel.service",
+            "unit:foo/bar.service",
+            "unit:../evil.service",
+            "unknown:thing",
+        ] {
+            assert!(
+                validate_job_selection(&[bad.to_string()]).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
     }
 }

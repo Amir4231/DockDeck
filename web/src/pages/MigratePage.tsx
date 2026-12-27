@@ -67,6 +67,15 @@ const STAGE_LABEL_STATUS: Record<string, { label: string; variant: "emerald" | "
   pending: { label: "Pending", variant: "slate" },
 };
 
+const MIGRATION_STATE_LABELS: Record<string, string> = {
+  idle: "Ready",
+  running: "In progress",
+  completed: "Completed",
+  rolled_back: "Rolled back safely",
+  failed: "Failed before cutover",
+  manual_intervention_required: "Safe fence active — check target",
+};
+
 const CATEGORY_TITLES: Record<string, string> = {
   core: "DockDeck Core",
   apps: "Managed Apps",
@@ -131,7 +140,8 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
         if (
           res.status.status === "running" ||
           res.status.status === "manual_intervention_required" ||
-          res.status.status === "failed"
+          res.status.status === "failed" ||
+          res.status.status === "rolled_back"
         ) {
           setStep(3);
         } else if (res.status.status === "completed") {
@@ -145,17 +155,49 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
     }
   }, [pushToast]);
 
+  const rescanInventory = useCallback(async () => {
+    setLoadingScan(true);
+    try {
+      const res = await scanMigration();
+      setScanData(res);
+      setSelectedIds((prev) => {
+        const validIds = new Set(res.items.map((it) => it.id));
+        const next = new Set<string>();
+        for (const it of res.items) {
+          if (it.locked || prev.has(it.id)) next.add(it.id);
+        }
+        if (next.size === 0 && validIds.has("dockdeck_core")) next.add("dockdeck_core");
+        return next;
+      });
+      pushToast("Inventory rescanned.", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to rescan inventory", "error");
+    } finally {
+      setLoadingScan(false);
+    }
+  }, [pushToast]);
+
   useEffect(() => {
     loadInitial();
   }, [loadInitial]);
 
+  // Clear stale preflight when Step 1 connection fields change
+  useEffect(() => {
+    setPreflight(null);
+  }, [targetHost, sshPort, sshUser, sshPassword]);
+
   // Poll status while running
   useEffect(() => {
     if (status?.status !== "running") return;
+    let prevStandby = Boolean(status.standby_active);
     const poll = window.setInterval(async () => {
       try {
         const next = await getMigrationStatus();
         setStatus(next);
+        if (Boolean(next.standby_active) !== prevStandby) {
+          prevStandby = Boolean(next.standby_active);
+          onRefreshShell?.();
+        }
         if (next.status === "completed") {
           setStep(4);
           onRefreshShell?.();
@@ -176,7 +218,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
       clearInterval(poll);
       clearInterval(timer);
     };
-  }, [status?.status, onRefreshShell, pushToast]);
+  }, [status?.status, status?.standby_active, onRefreshShell, pushToast]);
 
   const selectedBytes = useMemo(() => {
     if (!scanData) return 0;
@@ -371,10 +413,10 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
           <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--dd-muted)]">
             Infrastructure Migration
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--dd-text)]">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--dd-ink)]">
             Full-VPS Migration
           </h1>
-          <p className="mt-1 text-xs sm:text-sm text-[var(--dd-text-secondary)] max-w-2xl">
+          <p className="mt-1 text-xs sm:text-sm text-[var(--dd-soft)] max-w-2xl">
             Move DockDeck, apps, managed databases, Docker volumes, Traefik, Cloudflare Tunnel,
             Hermes Agent, and host extras to a brand-new VPS with automatic safe rollback.
           </p>
@@ -389,12 +431,12 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
       {!loadingScan && !helperReady && (
         <div className="rounded-xl bg-[var(--dd-surface)] border border-[#d97706]/40 border-l-[3px] border-l-[#d97706] p-4 space-y-2.5">
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="h-4 w-4 text-[#fbbf24] shrink-0 mt-0.5" />
+            <AlertTriangle className="h-4 w-4 text-[var(--dd-amber)] shrink-0 mt-0.5" />
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-[var(--dd-text)]">
+              <h2 className="text-sm font-semibold text-[var(--dd-ink)]">
                 Migration helper not installed on this server yet
               </h2>
-              <p className="mt-1 text-xs text-[var(--dd-text-secondary)]">
+              <p className="mt-1 text-xs text-[var(--dd-soft)]">
                 Re-run DockDeck&apos;s helper installer on this Linux host to install the updated{" "}
                 <code className="font-mono">dockdeck-sysctl-helper</code> and{" "}
                 <code className="font-mono">dockdeck-migrate-worker</code>.
@@ -402,7 +444,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
             </div>
           </div>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] px-3 py-2">
-            <code className="text-[11px] font-mono text-[var(--dd-text)] break-all">
+            <code className="text-[11px] font-mono text-[var(--dd-ink)] break-all">
               {scanData?.helper_install_command ||
                 "curl -fsSL https://raw.githubusercontent.com/Amir4231/DockDeck/main/deploy/install-sysctl-helper.sh | sudo bash"}
             </code>
@@ -447,15 +489,15 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                     active
                       ? "text-[var(--dd-accent)]"
                       : completed
-                        ? "text-[#34d399]"
+                        ? "text-[var(--dd-emerald)]"
                         : "text-[var(--dd-muted)]"
                   }`}
                 >
                   Step {s.num}
                 </span>
-                {completed && <CheckCircle2 className="h-3.5 w-3.5 text-[#34d399] shrink-0" />}
+                {completed && <CheckCircle2 className="h-3.5 w-3.5 text-[var(--dd-emerald)] shrink-0" />}
               </div>
-              <div className="mt-1 text-xs sm:text-sm font-semibold text-[var(--dd-text)] truncate">
+              <div className="mt-1 text-xs sm:text-sm font-semibold text-[var(--dd-ink)] truncate">
                 {s.title}
               </div>
               <div className="text-[11px] text-[var(--dd-muted)] truncate">{s.sub}</div>
@@ -469,7 +511,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="lg:col-span-7 rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-border)] p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-[var(--dd-text)] flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-[var(--dd-ink)] flex items-center gap-2">
                 <Server className="h-4 w-4 text-[var(--dd-accent)] shrink-0" />
                 <span>New VPS Connection</span>
               </h2>
@@ -478,7 +520,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2 space-y-1.5">
-                <label className="text-xs font-medium text-[var(--dd-text)]">
+                <label className="text-xs font-medium text-[var(--dd-ink)]">
                   Target VPS IP or Hostname
                 </label>
                 <div className="flex items-center gap-2 rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] px-3 py-2 focus-within:border-[var(--dd-accent)] focus-within:ring-1 focus-within:ring-[var(--dd-accent)]">
@@ -488,12 +530,12 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                     value={targetHost}
                     onChange={(e) => setTargetHost(e.target.value)}
                     placeholder="103.24.xxx.xxx"
-                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-text)] placeholder:text-[var(--dd-muted)] focus:outline-none"
+                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-ink)] placeholder:text-[var(--dd-muted)] focus:outline-none"
                   />
                 </div>
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--dd-text)]">SSH Port</label>
+                <label className="text-xs font-medium text-[var(--dd-ink)]">SSH Port</label>
                 <div className="flex items-center gap-2 rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] px-3 py-2 focus-within:border-[var(--dd-accent)] focus-within:ring-1 focus-within:ring-[var(--dd-accent)]">
                   <input
                     type="number"
@@ -501,7 +543,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                     max={65535}
                     value={sshPort}
                     onChange={(e) => setSshPort(e.target.value)}
-                    className="flex-1 min-w-0 bg-transparent text-xs font-mono tabular-nums text-[var(--dd-text)] focus:outline-none"
+                    className="flex-1 min-w-0 bg-transparent text-xs font-mono tabular-nums text-[var(--dd-ink)] focus:outline-none"
                   />
                 </div>
               </div>
@@ -509,7 +551,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--dd-text)]">Username</label>
+                <label className="text-xs font-medium text-[var(--dd-ink)]">Username</label>
                 <div className="flex items-center gap-2 rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] px-3 py-2 focus-within:border-[var(--dd-accent)] focus-within:ring-1 focus-within:ring-[var(--dd-accent)]">
                   <User className="h-3.5 w-3.5 text-[var(--dd-muted)] shrink-0" />
                   <input
@@ -517,12 +559,12 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                     value={sshUser}
                     onChange={(e) => setSshUser(e.target.value)}
                     placeholder="root"
-                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-text)] placeholder:text-[var(--dd-muted)] focus:outline-none"
+                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-ink)] placeholder:text-[var(--dd-muted)] focus:outline-none"
                   />
                 </div>
               </div>
               <div className="sm:col-span-2 space-y-1.5">
-                <label className="text-xs font-medium text-[var(--dd-text)]">SSH Password</label>
+                <label className="text-xs font-medium text-[var(--dd-ink)]">SSH Password</label>
                 <div className="flex items-center gap-2 rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] px-3 py-2 focus-within:border-[var(--dd-accent)] focus-within:ring-1 focus-within:ring-[var(--dd-accent)]">
                   <KeyRound className="h-3.5 w-3.5 text-[var(--dd-muted)] shrink-0" />
                   <input
@@ -531,7 +573,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                     onChange={(e) => setSshPassword(e.target.value)}
                     placeholder="Used once in memory to install a temp Ed25519 key"
                     autoComplete="new-password"
-                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-text)] placeholder:text-[var(--dd-muted)] focus:outline-none"
+                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-ink)] placeholder:text-[var(--dd-muted)] focus:outline-none"
                   />
                 </div>
               </div>
@@ -539,7 +581,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
 
             <div className="pt-2 border-t border-[var(--dd-border)] space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--dd-text)] flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-[var(--dd-ink)] flex items-center gap-1.5">
                   <Globe className="h-3.5 w-3.5 text-[var(--dd-accent)] shrink-0" />
                   Domain Strategy
                 </span>
@@ -556,7 +598,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
               {domainMode === "new" && (
                 <div className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3.5 space-y-3">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-[var(--dd-text)]">
+                    <label className="text-xs font-medium text-[var(--dd-ink)]">
                       New Base Domain
                     </label>
                     <div className="flex items-center gap-2 rounded-lg bg-[var(--dd-surface)] border border-[var(--dd-border)] px-3 py-2 focus-within:border-[var(--dd-accent)]">
@@ -566,7 +608,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                         value={newDomain}
                         onChange={(e) => setNewDomain(e.target.value)}
                         placeholder="mynewsite.my"
-                        className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-text)] placeholder:text-[var(--dd-muted)] focus:outline-none"
+                        className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-ink)] placeholder:text-[var(--dd-muted)] focus:outline-none"
                       />
                     </div>
                   </div>
@@ -580,7 +622,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                         className="mt-0.5 accent-[var(--dd-accent)] shrink-0"
                       />
                       <span>
-                        <span className="font-medium text-[var(--dd-text)] block">
+                        <span className="font-medium text-[var(--dd-ink)] block">
                           Keep old domain active alongside new
                         </span>
                         <span className="text-[11px] text-[var(--dd-muted)]">
@@ -597,7 +639,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                         className="mt-0.5 accent-[var(--dd-accent)] shrink-0"
                       />
                       <span>
-                        <span className="font-medium text-[var(--dd-text)] block">
+                        <span className="font-medium text-[var(--dd-ink)] block">
                           Rewrite matching app URL env vars
                         </span>
                         <span className="text-[11px] text-[var(--dd-muted)]">
@@ -608,7 +650,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-[var(--dd-text)] flex items-center gap-1.5">
+                    <label className="text-xs font-medium text-[var(--dd-ink)] flex items-center gap-1.5">
                       <Cloud className="h-3.5 w-3.5 text-[var(--dd-muted)] shrink-0" />
                       <span>Optional: One-Time Cloudflare API Token</span>
                     </label>
@@ -620,7 +662,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                         onChange={(e) => setCloudflareToken(e.target.value)}
                         placeholder="Leave blank for copy-paste Exabytes/DNS checklist"
                         autoComplete="off"
-                        className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-text)] placeholder:text-[var(--dd-muted)] focus:outline-none"
+                        className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-ink)] placeholder:text-[var(--dd-muted)] focus:outline-none"
                       />
                     </div>
                   </div>
@@ -628,7 +670,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
               )}
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--dd-text)]">
+                <label className="text-xs font-medium text-[var(--dd-ink)]">
                   Optional: One-Time Tailscale Auth Key
                 </label>
                 <div className="flex items-center gap-2 rounded-lg bg-[var(--dd-well)] border border-dashed border-[var(--dd-border-strong)] px-3 py-2 focus-within:border-[var(--dd-accent)]">
@@ -639,7 +681,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                     onChange={(e) => setTailscaleAuthKey(e.target.value)}
                     placeholder="tskey-auth-... (leave blank to get SSH/login command)"
                     autoComplete="off"
-                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-text)] placeholder:text-[var(--dd-muted)] focus:outline-none"
+                    className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-ink)] placeholder:text-[var(--dd-muted)] focus:outline-none"
                   />
                 </div>
               </div>
@@ -671,20 +713,20 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
           </div>
 
           <div className="lg:col-span-5 rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-border)] p-4 sm:p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-[var(--dd-text)] flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-[var(--dd-ink)] flex items-center gap-2">
               <HardDrive className="h-4 w-4 text-[var(--dd-accent)] shrink-0" />
               <span>What This Migration Protects</span>
             </h2>
-            <div className="space-y-2.5 text-xs text-[var(--dd-text-secondary)]">
+            <div className="space-y-2.5 text-xs text-[var(--dd-soft)]">
               <div className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3">
-                <div className="font-semibold text-[var(--dd-text)]">1. Zero-Copy Streaming</div>
+                <div className="font-semibold text-[var(--dd-ink)]">1. Zero-Copy Streaming</div>
                 <p className="mt-0.5 text-[11px] leading-relaxed">
                   Streams apps, DB volumes, local <code className="font-mono">dockdeck/*</code>{" "}
                   images, and Hermes Agent directly over SSH without filling up your old disk.
                 </p>
               </div>
               <div className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3">
-                <div className="font-semibold text-[var(--dd-text)]">
+                <div className="font-semibold text-[var(--dd-ink)]">
                   2. Clean Consistent Cutover
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed">
@@ -695,7 +737,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                 </p>
               </div>
               <div className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3">
-                <div className="font-semibold text-[var(--dd-text)]">
+                <div className="font-semibold text-[var(--dd-ink)]">
                   3. Split-Brain Safe Fence
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed">
@@ -717,17 +759,17 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
               className={`rounded-xl bg-[var(--dd-surface)] border border-l-[3px] p-4 space-y-3 ${
                 preflight.ok
                   ? "border-[#10b981]/35 border-l-[#10b981]"
-                  : "border-[var(--dd-danger)]/40 border-l-[var(--dd-danger)]"
+                  : "border-[var(--dd-crimson)]/40 border-l-[var(--dd-crimson)]"
               }`}
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   {preflight.ok ? (
-                    <CheckCircle2 className="h-4 w-4 text-[#34d399] shrink-0" />
+                    <CheckCircle2 className="h-4 w-4 text-[var(--dd-emerald)] shrink-0" />
                   ) : (
-                    <XCircle className="h-4 w-4 text-[#f87171] shrink-0" />
+                    <XCircle className="h-4 w-4 text-[var(--dd-crimson)] shrink-0" />
                   )}
-                  <span className="text-sm font-semibold text-[var(--dd-text)] truncate">
+                  <span className="text-sm font-semibold text-[var(--dd-ink)] truncate">
                     Target {targetHost} — {preflight.ok ? "Ready for Migration" : "Needs Attention"}
                   </span>
                 </div>
@@ -752,7 +794,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
               )}
 
               {preflight.warnings.length > 0 && (
-                <ul className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3 space-y-1 text-xs text-[#fbbf24]">
+                <ul className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3 space-y-1 text-xs text-[var(--dd-amber)]">
                   {preflight.warnings.map((w, idx) => (
                     <li key={idx}>• {w}</li>
                   ))}
@@ -764,7 +806,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
           <div className="rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-border)] p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[var(--dd-text)]">
+                <h2 className="text-sm font-semibold text-[var(--dd-ink)]">
                   Auto-Discovered Server Inventory
                 </h2>
                 <p className="text-xs text-[var(--dd-muted)] tabular-nums">
@@ -774,8 +816,8 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
               </div>
               <button
                 type="button"
-                onClick={loadInitial}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-well)] text-[var(--dd-text)] hover:opacity-90 cursor-pointer"
+                onClick={rescanInventory}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-well)] text-[var(--dd-ink)] hover:opacity-90 cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                 Rescan
@@ -807,7 +849,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                               className="mt-0.5 accent-[var(--dd-accent)] shrink-0"
                             />
                             <div className="min-w-0">
-                              <div className="font-medium text-[var(--dd-text)] break-words">
+                              <div className="font-medium text-[var(--dd-ink)] break-words">
                                 {item.label}
                                 {item.locked && (
                                   <span className="ml-2 text-[10px] font-mono text-[var(--dd-accent)]">
@@ -820,7 +862,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                               </div>
                             </div>
                           </div>
-                          <span className="font-mono text-[11px] text-[var(--dd-text-secondary)] tabular-nums shrink-0">
+                          <span className="font-mono text-[11px] text-[var(--dd-soft)] tabular-nums shrink-0">
                             {item.size_bytes > 0 ? formatBytes(item.size_bytes) : "Auto"}
                           </span>
                         </label>
@@ -836,7 +878,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                 <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--dd-muted)]">
                   Automatically Excluded (Safe Defaults)
                 </div>
-                <ul className="text-[11px] text-[var(--dd-text-secondary)] space-y-0.5">
+                <ul className="text-[11px] text-[var(--dd-soft)] space-y-0.5">
                   {scanData.excluded_auto.map((e, i) => (
                     <li key={i}>⊘ {e}</li>
                   ))}
@@ -848,7 +890,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-surface)] text-[var(--dd-text)] hover:bg-[var(--dd-well)] cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-surface)] text-[var(--dd-ink)] hover:bg-[var(--dd-well)] cursor-pointer"
               >
                 <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
                 Back
@@ -871,14 +913,14 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
       {step === 3 && status && (
         <div className="space-y-4">
           {status.status === "manual_intervention_required" && (
-            <div className="rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-danger)]/50 border-l-[3px] border-l-[var(--dd-danger)] p-4 space-y-3">
+            <div className="rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-crimson)]/50 border-l-[3px] border-l-[var(--dd-crimson)] p-4 space-y-3">
               <div className="flex items-start gap-2.5">
-                <ShieldAlert className="h-5 w-5 text-[#f87171] shrink-0 mt-0.5" />
+                <ShieldAlert className="h-5 w-5 text-[var(--dd-crimson)] shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <h2 className="text-sm font-semibold text-[var(--dd-text)]">
+                  <h2 className="text-sm font-semibold text-[var(--dd-ink)]">
                     Safe Fence Active — Manual Verification Required
                   </h2>
-                  <p className="mt-1 text-xs text-[var(--dd-text-secondary)] leading-relaxed">
+                  <p className="mt-1 text-xs text-[var(--dd-soft)] leading-relaxed">
                     {status.error ||
                       "SSH to the target VPS dropped after services started. DockDeck did NOT automatically restart this old server so your databases, cloudflared tunnel, and Hermes bot won't split-brain."}
                   </p>
@@ -900,7 +942,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
           <div className="rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-border)] p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[var(--dd-text)] flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-[var(--dd-ink)] flex items-center gap-2">
                   {status.status === "running" && (
                     <Loader2 className="h-4 w-4 text-[var(--dd-accent)] animate-spin shrink-0" />
                   )}
@@ -910,14 +952,15 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                   </span>
                 </h2>
                 <div className="mt-0.5 text-xs font-mono text-[var(--dd-muted)] tabular-nums">
-                  Elapsed: {formatDuration(status.started_at)} · State: {status.status}
+                  Elapsed: {formatDuration(status.started_at)} · State:{" "}
+                  {MIGRATION_STATE_LABELS[status.status] || status.status}
                 </div>
               </div>
               {status.status === "running" && (
                 <button
                   type="button"
                   onClick={() => setConfirmCancelOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-[#b45309]/50 text-[#fbbf24] hover:bg-[#b45309]/15 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-[#b45309]/50 text-[var(--dd-amber)] hover:bg-[#b45309]/15 cursor-pointer"
                 >
                   Cancel Migration
                 </button>
@@ -943,7 +986,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                     className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--dd-well)]/40"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-[var(--dd-text)]">{st.label}</div>
+                      <div className="text-xs font-medium text-[var(--dd-ink)]">{st.label}</div>
                       {st.detail && (
                         <div className="text-[11px] font-mono text-[var(--dd-muted)] break-words">
                           {st.detail}
@@ -968,13 +1011,13 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
 
             {(status.status === "failed" || status.status === "rolled_back") && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[var(--dd-border)]">
-                <span className="text-xs text-[var(--dd-text-secondary)]">
+                <span className="text-xs text-[var(--dd-soft)]">
                   {status.error || "Migration stopped cleanly."}
                 </span>
                 <button
                   type="button"
                   onClick={() => setStep(1)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-well)] text-[var(--dd-text)] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-well)] text-[var(--dd-ink)] cursor-pointer"
                 >
                   <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
                   Start Over
@@ -991,8 +1034,8 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
           <div className="rounded-xl bg-[var(--dd-surface)] border border-[#10b981]/40 border-l-[3px] border-l-[#10b981] p-5 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5 text-[#34d399] shrink-0" />
-                <h2 className="text-base font-semibold text-[var(--dd-text)]">
+                <CheckCircle2 className="h-5 w-5 text-[var(--dd-emerald)] shrink-0" />
+                <h2 className="text-base font-semibold text-[var(--dd-ink)]">
                   Cutover Complete — New VPS Is Live
                 </h2>
               </div>
@@ -1004,7 +1047,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                 <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--dd-muted)]">
                   New DockDeck Panel
                 </div>
-                <div className="font-mono text-[var(--dd-text)] break-all">
+                <div className="font-mono text-[var(--dd-ink)] break-all">
                   {status.target_panel_url || "http://127.0.0.1:9000"}
                 </div>
                 {status.tailscale_login_hint && (
@@ -1040,12 +1083,12 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                   ? status.health_summary
                   : ["Target DockDeck & services verified running"]
                 ).map((h, i) => (
-                  <div key={i} className="text-[#34d399] font-mono text-[11px]">
+                  <div key={i} className="text-[var(--dd-emerald)] font-mono text-[11px]">
                     ✓ {h}
                   </div>
                 ))}
                 {status.changed_env_keys.length > 0 && (
-                  <div className="text-[11px] text-[var(--dd-text-secondary)] pt-1">
+                  <div className="text-[11px] text-[var(--dd-soft)] pt-1">
                     Updated URL env keys:{" "}
                     <span className="font-mono">{status.changed_env_keys.join(", ")}</span>
                   </div>
@@ -1059,11 +1102,11 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
             <div className="rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-border)] border-l-[3px] border-l-[var(--dd-accent)] p-5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-[var(--dd-text)] flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-[var(--dd-ink)] flex items-center gap-2">
                     <Globe className="h-4 w-4 text-[var(--dd-accent)] shrink-0" />
                     <span>Exabytes / Cloudflare Domain ({status.dns.domain})</span>
                   </h3>
-                  <p className="mt-0.5 text-xs text-[var(--dd-text-secondary)]">
+                  <p className="mt-0.5 text-xs text-[var(--dd-soft)]">
                     {status.dns.message}
                   </p>
                 </div>
@@ -1088,7 +1131,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                         key={ns}
                         className="flex items-center justify-between gap-2 rounded bg-[var(--dd-surface)] border border-[var(--dd-border)] px-3 py-2"
                       >
-                        <code className="text-xs font-mono text-[var(--dd-text)] break-all">
+                        <code className="text-xs font-mono text-[var(--dd-ink)] break-all">
                           {ns}
                         </code>
                         <CopyChip value={ns} label="Copy" />
@@ -1112,7 +1155,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
                           key={`${oldH}->${newH}`}
                           className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 px-3 py-2"
                         >
-                          <span className="break-all text-[var(--dd-text)]">
+                          <span className="break-all text-[var(--dd-ink)]">
                             {oldH} → <span className="text-[var(--dd-accent)]">{newH}</span>
                           </span>
                           <LedgerTag variant={synced ? "emerald" : "slate"}>
@@ -1134,10 +1177,10 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
           {/* Cold Backup & Manual Rollback */}
           <div className="rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-border)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-semibold text-[var(--dd-text)]">
+              <div className="text-xs font-semibold text-[var(--dd-ink)]">
                 Old Server Preserved as Cold Backup
               </div>
-              <div className="text-[11px] text-[var(--dd-text-secondary)]">
+              <div className="text-[11px] text-[var(--dd-soft)]">
                 All files, Docker volumes, and <code className="font-mono">dockdeck.db</code> remain
                 intact here with watchers paused.
               </div>
@@ -1145,7 +1188,7 @@ export function MigratePage({ onRefreshShell }: { onRefreshShell?: () => void })
             <button
               type="button"
               onClick={() => setConfirmRollbackOpen(true)}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-[#b91c1c]/40 text-[#f87171] hover:bg-[#b91c1c]/15 cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-[#b91c1c]/40 text-[var(--dd-crimson)] hover:bg-[#b91c1c]/15 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5 shrink-0" />
               Rollback to This Server

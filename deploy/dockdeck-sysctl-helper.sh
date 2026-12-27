@@ -662,7 +662,8 @@ EOF
     install -d -m 0750 "${DATA_DIR}/migration"
     chown "${PANEL_USER}:${PANEL_GROUP}" "${DATA_DIR}/migration" 2>/dev/null || true
 
-    # Write initial running status atomically so immediate polls see the active job
+    # Write initial running status atomically with owner & mode set before rename
+    umask 022
     cat >"${DATA_DIR}/migration/status.json.tmp" <<EOF
 {
   "status": "running",
@@ -674,16 +675,19 @@ EOF
   "stages": []
 }
 EOF
+    chown "${PANEL_USER}:${PANEL_GROUP}" "${DATA_DIR}/migration/status.json.tmp" 2>/dev/null || true
+    chmod 0644 "${DATA_DIR}/migration/status.json.tmp"
     mv -f "${DATA_DIR}/migration/status.json.tmp" "${DATA_DIR}/migration/status.json"
-    chown "${PANEL_USER}:${PANEL_GROUP}" "${DATA_DIR}/migration/status.json" 2>/dev/null || true
+    printf '%s\n' "$JOB_ID" > /run/dockdeck-migrate/active-job
+    chmod 0600 /run/dockdeck-migrate/active-job
 
-    # Close lock FD in detached worker after checking; worker holds its own lock
+    # Hand off flock continuously to detached worker (zero TOCTOU gap)
     exec 9>&-
     if command -v systemd-run >/dev/null 2>&1; then
       systemd-run --unit="dockdeck-migrate-${JOB_ID}" --collect --quiet \
-        /usr/local/sbin/dockdeck-migrate-worker run "$JOB_ID"
+        /usr/bin/flock -n /run/dockdeck-migrate/lock /usr/local/sbin/dockdeck-migrate-worker run "$JOB_ID"
     else
-      nohup /usr/local/sbin/dockdeck-migrate-worker run "$JOB_ID" >/dev/null 2>&1 &
+      nohup /usr/bin/flock -n /run/dockdeck-migrate/lock /usr/local/sbin/dockdeck-migrate-worker run "$JOB_ID" >/dev/null 2>&1 &
     fi
     printf '{"ok":true,"job_id":"%s"}\n' "$JOB_ID"
     ;;

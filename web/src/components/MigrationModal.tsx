@@ -66,11 +66,11 @@ export function MigrationModal({
 
   const stripeColor =
     tone === "danger"
-      ? "border-t-[var(--dd-danger)]"
+      ? "border-t-[var(--dd-crimson)]"
       : tone === "warning"
-        ? "border-t-[#d97706]"
+        ? "border-t-[var(--dd-amber)]"
         : tone === "success"
-          ? "border-t-[#10b981]"
+          ? "border-t-[var(--dd-emerald)]"
           : "border-t-[var(--dd-accent)]";
 
   const confirmBtnClass =
@@ -104,22 +104,22 @@ export function MigrationModal({
             <Icon
               className={`h-4 w-4 mt-0.5 shrink-0 ${
                 tone === "danger"
-                  ? "text-[#f87171]"
+                  ? "text-[var(--dd-crimson)]"
                   : tone === "warning"
-                    ? "text-[#fbbf24]"
+                    ? "text-[var(--dd-amber)]"
                     : tone === "success"
-                      ? "text-[#34d399]"
+                      ? "text-[var(--dd-emerald)]"
                       : "text-[var(--dd-accent)]"
               }`}
             />
             <div className="min-w-0">
               <h3
                 id="migration-modal-title"
-                className="text-sm font-semibold text-[var(--dd-text)] leading-snug"
+                className="text-sm font-semibold text-[var(--dd-ink)] leading-snug"
               >
                 {title}
               </h3>
-              <p className="mt-1 text-xs text-[var(--dd-text-secondary)] leading-relaxed">
+              <p className="mt-1 text-xs text-[var(--dd-soft)] leading-relaxed">
                 {description}
               </p>
             </div>
@@ -129,7 +129,7 @@ export function MigrationModal({
             disabled={loading}
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1 rounded-md text-[var(--dd-muted)] hover:text-[var(--dd-text)] hover:bg-[var(--dd-well)] transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+            className="p-1 rounded-md text-[var(--dd-muted)] hover:text-[var(--dd-ink)] hover:bg-[var(--dd-well)] transition-colors shrink-0 cursor-pointer disabled:opacity-40"
           >
             <X className="h-4 w-4 shrink-0" />
           </button>
@@ -137,7 +137,7 @@ export function MigrationModal({
 
         <div className="px-5 py-4 space-y-3.5">
           {details && details.length > 0 && (
-            <ul className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3 space-y-1.5 text-xs text-[var(--dd-text-secondary)] font-mono">
+            <ul className="rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] p-3 space-y-1.5 text-xs text-[var(--dd-soft)] font-mono">
               {details.map((d, idx) => (
                 <li key={idx} className="leading-snug break-words">
                   • {d}
@@ -148,7 +148,7 @@ export function MigrationModal({
 
           {inputLabel && (
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[var(--dd-text)]">
+              <label className="block text-xs font-medium text-[var(--dd-ink)]">
                 {inputLabel}
               </label>
               <div className="flex items-center gap-2 rounded-lg bg-[var(--dd-well)] border border-[var(--dd-border)] px-3 py-2 focus-within:border-[var(--dd-accent)] focus-within:ring-1 focus-within:ring-[var(--dd-accent)]">
@@ -160,7 +160,7 @@ export function MigrationModal({
                   placeholder={inputPlaceholder}
                   autoFocus
                   autoComplete="off"
-                  className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-text)] placeholder:text-[var(--dd-muted)] focus:outline-none"
+                  className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--dd-ink)] placeholder:text-[var(--dd-muted)] focus:outline-none"
                 />
               </div>
               {inputHint && (
@@ -170,7 +170,7 @@ export function MigrationModal({
           )}
 
           {confirmCheckLabel && (
-            <label className="flex items-start gap-2.5 text-xs text-[var(--dd-text-secondary)] cursor-pointer select-none">
+            <label className="flex items-start gap-2.5 text-xs text-[var(--dd-soft)] cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={checked}
@@ -187,7 +187,7 @@ export function MigrationModal({
             type="button"
             disabled={loading}
             onClick={onClose}
-            className="w-full sm:w-auto px-3.5 py-2 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-surface)] text-[var(--dd-text)] hover:bg-[var(--dd-well)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full sm:w-auto px-3.5 py-2 rounded-lg text-xs font-medium border border-[var(--dd-border-strong)] bg-[var(--dd-surface)] text-[var(--dd-ink)] hover:bg-[var(--dd-well)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {cancelLabel}
           </button>

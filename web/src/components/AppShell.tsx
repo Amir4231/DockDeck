@@ -801,14 +801,14 @@ export function AppShell({
           className="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-6 max-w-7xl w-full mx-auto ux-stagger"
         >
           {standbyActive && (
-            <div className="mb-4 rounded-xl bg-[var(--dd-surface)] border border-[#d97706]/45 border-l-[3px] border-l-[#d97706] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="text-xs text-[var(--dd-text)]">
-                <span className="font-semibold text-[#fbbf24]">Standby Mode:</span> This server is
+            <div className="mb-4 rounded-xl bg-[var(--dd-surface)] border border-[var(--dd-amber)]/45 border-l-[3px] border-l-[var(--dd-amber)] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs text-[var(--dd-ink)]">
+                <span className="font-semibold text-[var(--dd-amber)]">Standby Mode:</span> This server is
                 paused after VPS migration cutover (watchers &amp; deploy webhooks disabled).
               </div>
               <Link
                 to="/migrate"
-                className="text-xs font-semibold text-[var(--dd-accent)] hover:underline whitespace-nowrap shrink-0"
+                className="nf-btn nf-btn-sm border border-[var(--dd-border-strong)] bg-[var(--dd-well)] text-[var(--dd-ink)] whitespace-nowrap shrink-0"
               >
                 Open Migration Status →
               </Link>
