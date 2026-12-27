@@ -585,12 +585,9 @@ webhooks:
   routes:
     {route}:
       prompt: |
-        DockDeck Storage Watcher alert:
-        Event: {{event}} | Severity: {{severity}} | Container: {{container_name}}
-        Action taken: {{action_taken}}
-        Capacity: {{storage.capacity_percent}}% | Growth: {{storage.growth_mb_per_min}} MB/min (baseline {{storage.baseline_mb_per_min}} MB/min)
-        Details: {{detail}}
-        Use DockDeck Agent API ({{agent_api.inspect_url}} and {{agent_api.logs_url}}) to inspect safely before recommending action.
+        DockDeck alert received (Storage or Traffic / DDoS Watcher):
+        {{__raw__}}
+        Use DockDeck Agent API (/api/agent/v1/storage and /api/agent/v1/traffic) to inspect safely and report a concise summary with recommended actions.
       deliver: "telegram"
       deliver_extra:
         chat_id: "YOUR_TELEGRAM_CHAT_ID"
