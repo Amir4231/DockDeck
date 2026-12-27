@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { GitBranch, KeyRound, Lock, Unlink, Wrench } from "lucide-react";
-import { apiFetch, SettingsResponse } from "../lib/api";
+import { Bell, GitBranch, KeyRound, Lock, ShieldCheck, Unlink, Wrench } from "lucide-react";
+import {
+  AgentTokenRotateResponse,
+  AlertSettingsResponse,
+  apiFetch,
+  SettingsResponse,
+  WebhookDeliveryResult,
+} from "../lib/api";
 import { Button, CopyChip, Frame, LedgerTag, useToast } from "../components/InkPrimitives";
 
 interface PreflightItem {
@@ -35,14 +41,30 @@ export function SettingsPage({ onRefreshShell }: { onRefreshShell: () => void })
   const [authUsername, setAuthUsername] = useState("admin");
   const [authPassword, setAuthPassword] = useState("");
 
+  // Hermes Agent & Telegram Alerts
+  const [alerts, setAlerts] = useState<AlertSettingsResponse | null>(null);
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [savingAlerts, setSavingAlerts] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [freshToken, setFreshToken] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     try {
-      const [res, pf] = await Promise.all([
+      const [res, pf, al] = await Promise.all([
         apiFetch<SettingsResponse>("/api/v1/settings"),
         apiFetch<PreflightItem[]>("/api/v1/settings/preflight", { method: "POST" }),
+        apiFetch<AlertSettingsResponse>("/api/v1/settings/alerts").catch(() => null),
       ]);
       setData(res);
       setPreflight(pf);
+      if (al) {
+        setAlerts(al);
+        setWebhookEnabled(al.webhook_enabled);
+        setWebhookUrl(al.webhook_url);
+      }
       const s = res.settings;
       setBaseDomain(s.base_domain);
       setRegistryHost(s.registry_host);
@@ -165,6 +187,69 @@ export function SettingsPage({ onRefreshShell }: { onRefreshShell: () => void })
   };
 
   if (!data) return <div className="h-56 nf-paper animate-pulse" />;
+
+  const handleSaveAlerts = async () => {
+    setSavingAlerts(true);
+    try {
+      const updated = await apiFetch<AlertSettingsResponse>("/api/v1/settings/alerts", {
+        method: "PUT",
+        body: JSON.stringify({
+          webhook_enabled: webhookEnabled,
+          webhook_url: webhookUrl,
+          webhook_secret: webhookSecret,
+          clear_secret: false,
+        }),
+      });
+      setAlerts(updated);
+      setWebhookSecret("");
+      pushToast("Saved alert webhook settings");
+    } catch (e: unknown) {
+      pushToast(e instanceof Error ? e.message : "Failed to save alert webhook", "error");
+    } finally {
+      setSavingAlerts(false);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    try {
+      const res = await apiFetch<WebhookDeliveryResult>("/api/v1/settings/alerts/test-webhook", {
+        method: "POST",
+      });
+      pushToast(res.message, res.ok ? "success" : "error");
+    } catch (e: unknown) {
+      pushToast(e instanceof Error ? e.message : "Test webhook failed", "error");
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
+  const handleRotateAgentToken = async () => {
+    setRotatingToken(true);
+    try {
+      const res = await apiFetch<AgentTokenRotateResponse>("/api/v1/settings/agent-token/rotate", {
+        method: "POST",
+      });
+      setFreshToken(res.raw_token);
+      pushToast("Generated new Agent API token — copy it now");
+      await load();
+    } catch (e: unknown) {
+      pushToast(e instanceof Error ? e.message : "Failed to rotate token", "error");
+    } finally {
+      setRotatingToken(false);
+    }
+  };
+
+  const handleRevokeAgentToken = async () => {
+    try {
+      await apiFetch("/api/v1/settings/agent-token", { method: "DELETE" });
+      setFreshToken(null);
+      pushToast("Revoked Agent API token");
+      await load();
+    } catch (e: unknown) {
+      pushToast(e instanceof Error ? e.message : "Failed to revoke token", "error");
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -408,6 +493,130 @@ export function SettingsPage({ onRefreshShell }: { onRefreshShell: () => void })
           <Button variant="primary" onClick={handleSaveAuth}>
             Update Access Gate
           </Button>
+        </div>
+      </Frame>
+
+      {/* Hermes Agent & Telegram Alerts */}
+      <Frame className="p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-base font-semibold text-[var(--nf-ink)] min-w-0">
+            <Bell size={16} className="text-[var(--dd-accent)] shrink-0" />
+            <span>Hermes Agent &amp; Telegram Alerts</span>
+          </div>
+          <LedgerTag variant={webhookEnabled && alerts?.webhook_url ? "teal" : "amber"} dot>
+            {webhookEnabled && alerts?.webhook_url ? "Webhook Active" : "Not Connected"}
+          </LedgerTag>
+        </div>
+        <p className="text-xs text-[var(--nf-muted)]">
+          Send HMAC-SHA256-signed storage alerts straight to Hermes Agent&apos;s webhook adapter (which delivers summaries to Telegram), and issue a scoped token so Hermes inspects storage and logs safely instead of scraping the UI.
+        </p>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          {/* Alert Webhook Well */}
+          <div className="rounded-lg border border-[var(--dd-border)] bg-[var(--dd-well)] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--dd-ink)]">Alert Webhook (Hermes / Telegram)</div>
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--dd-ink)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={webhookEnabled}
+                  onChange={(e) => setWebhookEnabled(e.target.checked)}
+                />
+                <span>Enabled</span>
+              </label>
+            </div>
+            <div className="space-y-2">
+              <div>
+                <div className="text-[11px] text-[var(--dd-muted)] mb-1">Webhook URL</div>
+                <input
+                  type="text"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:8644/webhooks/dockdeck-storage"
+                  className="nf-input w-full font-mono text-xs"
+                />
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--dd-muted)] mb-1">
+                  HMAC Secret {alerts?.webhook_secret_set ? "(saved — leave blank to keep)" : "(optional)"}
+                </div>
+                <input
+                  type="password"
+                  value={webhookSecret}
+                  onChange={(e) => setWebhookSecret(e.target.value)}
+                  placeholder="Matches WEBHOOK_SECRET in ~/.hermes/.env"
+                  className="nf-input w-full font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button variant="primary" size="sm" disabled={savingAlerts} onClick={handleSaveAlerts}>
+                {savingAlerts ? "Saving..." : "Save Webhook"}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={testingWebhook || !alerts?.webhook_url}
+                onClick={handleTestWebhook}
+              >
+                {testingWebhook ? "Sending..." : "Send Test Alert"}
+              </Button>
+              <CopyChip
+                value={alerts?.hermes_config_snippet ?? ""}
+                label="Copy Hermes Config"
+                disabled={!alerts?.hermes_config_snippet}
+              />
+            </div>
+          </div>
+
+          {/* Scoped Agent API Token Well */}
+          <div className="rounded-lg border border-[var(--dd-border)] bg-[var(--dd-well)] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--dd-ink)]">
+                <ShieldCheck size={14} className="text-[var(--dd-emerald)] shrink-0" />
+                <span>Scoped Agent API Token</span>
+              </div>
+              <LedgerTag variant={alerts?.agent_token_configured ? "emerald" : "slate"}>
+                {alerts?.agent_token_configured ? `Active · ${alerts.agent_token_prefix}...` : "No Token"}
+              </LedgerTag>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <LedgerTag variant="emerald">storage:read</LedgerTag>
+              <LedgerTag variant="emerald">logs:read</LedgerTag>
+              <LedgerTag variant="amber">container:stop/restart (non-protected)</LedgerTag>
+            </div>
+            <p className="text-[11px] text-[var(--dd-muted)]">
+              Always required on <code className="font-mono">/api/agent/v1/*</code> even if Panel Access Lock is off. Cannot access Settings, Env Vars, Deploys, or protected DB/system/agent containers.
+            </p>
+            {freshToken && (
+              <div className="rounded-md border border-[var(--dd-emerald)]/40 bg-[var(--dd-surface)] p-2.5 space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--dd-emerald)]">
+                  Copy now — this token is shown only once:
+                </div>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 min-w-0 truncate font-mono text-[11px] text-[var(--dd-ink)]">
+                    {freshToken}
+                  </code>
+                  <CopyChip value={freshToken} label="Copy Token" />
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button variant="primary" size="sm" disabled={rotatingToken} onClick={handleRotateAgentToken}>
+                {rotatingToken ? "Generating..." : alerts?.agent_token_configured ? "Rotate Token" : "Generate Token"}
+              </Button>
+              {alerts?.agent_token_configured && (
+                <Button variant="danger" size="sm" onClick={handleRevokeAgentToken}>
+                  Revoke
+                </Button>
+              )}
+              <CopyChip
+                value={alerts?.agent_api_guide ?? ""}
+                label="Copy API Guide"
+                disabled={!alerts?.agent_api_guide}
+              />
+            </div>
+          </div>
         </div>
       </Frame>
     </div>
