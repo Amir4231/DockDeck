@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS storage_samples (
     bind_mounts_bytes INTEGER NOT NULL DEFAULT 0,
     log_bytes INTEGER NOT NULL DEFAULT 0,
     total_bytes INTEGER NOT NULL DEFAULT 0,
+    eligible_bytes INTEGER NOT NULL DEFAULT 0,
     host_total_bytes INTEGER NOT NULL DEFAULT 0
 );
 

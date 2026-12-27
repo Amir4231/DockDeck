@@ -48,20 +48,6 @@ pub async fn require_agent_token(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    if !state
-        .rate_limiter
-        .check_and_record("hermes_agent_api", 60, Duration::from_secs(60))
-    {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({
-                "error": "Agent API rate limit exceeded (60 req/min)",
-                "code": 429
-            })),
-        )
-            .into_response();
-    }
-
     let expected_hash = match get_setting(&state.pool, &state.crypto, AGENT_TOKEN_HASH_KEY).await {
         Ok(Some(h)) if !h.trim().is_empty() => h,
         _ => {
@@ -76,6 +62,16 @@ pub async fn require_agent_token(
         }
     };
 
+    let client_ip = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("local")
+        .to_string();
+
     let auth_header = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -87,11 +83,39 @@ pub async fn require_agent_token(
         .unwrap_or("");
 
     if !verify_agent_token(presented, expected_hash.trim()) {
+        if !state.rate_limiter.check_and_record(
+            &format!("agent_bad_auth_{}", client_ip),
+            20,
+            Duration::from_secs(60),
+        ) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error": "Too many invalid Agent API token attempts",
+                    "code": 429
+                })),
+            )
+                .into_response();
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
                 "error": "Invalid or missing Agent API Bearer token",
                 "code": 401
+            })),
+        )
+            .into_response();
+    }
+
+    if !state
+        .rate_limiter
+        .check_and_record("hermes_agent_api", 60, Duration::from_secs(60))
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "error": "Agent API rate limit exceeded (60 req/min)",
+                "code": 429
             })),
         )
             .into_response();
@@ -347,6 +371,33 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_agent_api_bad_auth_does_not_exhaust_valid_token_bucket() {
+        let state = test_state().await;
+        let (raw, hash, _) = generate_agent_token();
+        upsert_setting(&state.pool, &state.crypto, AGENT_TOKEN_HASH_KEY, &hash)
+            .await
+            .unwrap();
+
+        let app = crate::routes::build_router(state);
+        for _ in 0..65 {
+            let req = Request::builder()
+                .uri("/api/agent/v1/storage")
+                .header(header::AUTHORIZATION, "Bearer dd_ag_bad")
+                .body(Body::empty())
+                .unwrap();
+            let status = app.clone().oneshot(req).await.unwrap().status();
+            assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::TOO_MANY_REQUESTS);
+        }
+
+        let valid_req = Request::builder()
+            .uri("/api/agent/v1/storage")
+            .header(header::AUTHORIZATION, format!("Bearer {}", raw))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.oneshot(valid_req).await.unwrap().status(), StatusCode::OK);
     }
 
     #[tokio::test]

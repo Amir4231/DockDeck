@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -140,6 +140,7 @@ export function StoragePage({ onRefreshShell }: { onRefreshShell?: () => void })
 
   const [editing, setEditing] = useState<ContainerStorageItem | null>(null);
   const [detail, setDetail] = useState<ContainerStorageDetail | null>(null);
+  const activeModalContainerRef = useRef<string | null>(null);
   const [limitGb, setLimitGb] = useState("");
   const [warnPct, setWarnPct] = useState("80");
   const [critPct, setCritPct] = useState("90");
@@ -207,6 +208,7 @@ export function StoragePage({ onRefreshShell }: { onRefreshShell?: () => void })
   };
 
   const openPolicyModal = async (item: ContainerStorageItem) => {
+    activeModalContainerRef.current = item.container_name;
     setEditing(item);
     setDetail(null);
     setLimitGb(item.limit_is_custom ? (item.limit_bytes / 1_073_741_824).toFixed(1) : "");
@@ -221,7 +223,9 @@ export function StoragePage({ onRefreshShell }: { onRefreshShell?: () => void })
       const det = await apiFetch<ContainerStorageDetail>(
         `/api/v1/storage/containers/${encodeURIComponent(item.container_name)}/history?hours=24`
       );
-      setDetail(det);
+      if (activeModalContainerRef.current === item.container_name) {
+        setDetail(det);
+      }
     } catch {
       // leave history empty gracefully
     }
@@ -300,7 +304,7 @@ export function StoragePage({ onRefreshShell }: { onRefreshShell?: () => void })
   }
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-[1400px]">
+    <div className="space-y-5">
       {/* Page Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -614,8 +618,19 @@ export function StoragePage({ onRefreshShell }: { onRefreshShell?: () => void })
                       {item.is_running ? "running" : item.state} · {item.kind_label}
                     </div>
                   </div>
-                  <LedgerTag variant={item.is_protected ? "amber" : "teal"} className="shrink-0">
-                    {item.is_protected ? "Protected" : "Guarded"}
+                  <LedgerTag
+                    variant={
+                      item.is_protected
+                        ? item.protection_builtin
+                          ? "amber"
+                          : "slate"
+                        : item.auto_stop_enabled && data?.watcher_config.auto_stop_global_enabled
+                          ? "teal"
+                          : "slate"
+                    }
+                    className="shrink-0"
+                  >
+                    {item.status_tag}
                   </LedgerTag>
                 </div>
 
@@ -629,9 +644,11 @@ export function StoragePage({ onRefreshShell }: { onRefreshShell?: () => void })
                   <div className="h-1.5 w-full bg-[var(--dd-well)] rounded-[3px] overflow-hidden mt-1 border border-[var(--dd-border)]">
                     <div className="h-full" style={{ width: `${pct}%`, backgroundColor: color }} />
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[var(--dd-muted)]">
-                    <span>Layer {formatBytes(item.writable_bytes)} · Vol {formatBytes(item.volumes_bytes)}</span>
-                    <span>+{item.growth_mb_per_min.toFixed(1)} MB/m</span>
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[var(--dd-muted)]">
+                    <span className="truncate">
+                      L {formatBytes(item.writable_bytes)} · V {formatBytes(item.volumes_bytes)} · B {formatBytes(item.bind_mounts_bytes)} · Log {formatBytes(item.log_bytes)}
+                    </span>
+                    <span className="shrink-0">+{item.growth_mb_per_min.toFixed(1)} MB/m</span>
                   </div>
                 </div>
 

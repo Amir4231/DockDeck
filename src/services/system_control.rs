@@ -377,18 +377,25 @@ impl SystemControlService {
         }
     }
 
-    pub async fn measure_container_log_size(&self, container_id: &str) -> Option<u64> {
-        if validate_container_id_hex(container_id).is_err() {
-            return None;
+    pub async fn measure_container_log_size_checked(
+        &self,
+        container_id: &str,
+    ) -> Result<u64, bool> {
+        // Err(true) => helper unsupported/missing subcommand; Err(false) => transient/per-container failure
+        if validate_container_id_hex(container_id).is_err() || !cfg!(target_os = "linux") {
+            return Err(false);
         }
-        if !cfg!(target_os = "linux") {
-            return None;
+        match self.run_helper(&["container-log-size", container_id]).await {
+            Ok(out) => out.trim().parse::<u64>().map_err(|_| false),
+            Err(e) => {
+                let msg = e.to_string().to_ascii_lowercase();
+                if msg.contains("unknown subcommand") || msg.contains("not configured") {
+                    Err(true)
+                } else {
+                    Err(false)
+                }
+            }
         }
-        let out = self
-            .run_helper(&["container-log-size", container_id])
-            .await
-            .ok()?;
-        out.trim().parse::<u64>().ok()
     }
 
     pub async fn measure_dir_size(&self, path: &str) -> Option<u64> {

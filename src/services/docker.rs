@@ -840,6 +840,32 @@ impl DockerService {
         }
     }
 
+    pub async fn inspect_container_basic(
+        &self,
+        name_or_id: &str,
+    ) -> Result<(String, String, String, HashMap<String, String>)> {
+        let client = self.client.as_ref().context("Docker client unavailable")?;
+        let cleaned = name_or_id.trim().trim_start_matches('/');
+        if cleaned.is_empty() {
+            bail!("Container identifier cannot be empty");
+        }
+        let info = client
+            .inspect_container(cleaned, None)
+            .await
+            .with_context(|| format!("Container '{}' not found", cleaned))?;
+        let id = info.id.unwrap_or_else(|| cleaned.to_string());
+        let name = info
+            .name
+            .unwrap_or_else(|| cleaned.to_string())
+            .trim()
+            .trim_start_matches('/')
+            .to_string();
+        let cfg = info.config.unwrap_or_default();
+        let image = cfg.image.unwrap_or_default();
+        let labels = cfg.labels.unwrap_or_default();
+        Ok((id, name, image, labels))
+    }
+
     pub async fn list_containers_with_sizes(&self) -> Result<Vec<ContainerStorageRaw>> {
         let client = self.client.as_ref().context("Docker client unavailable")?;
         let containers = client

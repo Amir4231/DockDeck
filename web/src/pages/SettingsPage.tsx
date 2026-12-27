@@ -503,8 +503,8 @@ export function SettingsPage({ onRefreshShell }: { onRefreshShell: () => void })
             <Bell size={16} className="text-[var(--dd-accent)] shrink-0" />
             <span>Hermes Agent &amp; Telegram Alerts</span>
           </div>
-          <LedgerTag variant={webhookEnabled && alerts?.webhook_url ? "teal" : "amber"} dot>
-            {webhookEnabled && alerts?.webhook_url ? "Webhook Active" : "Not Connected"}
+          <LedgerTag variant={alerts?.webhook_enabled && alerts?.webhook_url ? "teal" : "amber"} dot>
+            {alerts?.webhook_enabled && alerts?.webhook_url ? "Webhook Active" : "Not Connected"}
           </LedgerTag>
         </div>
         <p className="text-xs text-[var(--nf-muted)]">

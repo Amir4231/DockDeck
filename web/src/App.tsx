@@ -30,7 +30,7 @@ function AppInner() {
           apiFetch<StorageOverviewResponse>("/api/v1/storage").catch(() => null),
         ]);
         setShellOverview(ov);
-        if (st) setStorageAlertsCount(st.active_alerts_count);
+        if (st) setStorageAlertsCount(st.active_critical_count);
       }
     } catch {
       // ignore

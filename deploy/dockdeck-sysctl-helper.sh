@@ -601,11 +601,15 @@ EOF
       stat -c %s -- "$RESOLVED"
       exit 0
     fi
-    BYTES="$(timeout 5 du -sx --block-size=1 -- "$RESOLVED" 2>/dev/null | cut -f1 || true)"
+    if ! BYTES="$(timeout 5 du -sx --block-size=1 -- "$RESOLVED" 2>/dev/null | cut -f1)"; then
+      echo "du timed out or failed for ${RESOLVED}" >&2
+      exit 4
+    fi
     if is_uint "${BYTES:-}"; then
       echo "$BYTES"
     else
-      echo "0"
+      echo "Unexpected du output for ${RESOLVED}" >&2
+      exit 4
     fi
     ;;
 

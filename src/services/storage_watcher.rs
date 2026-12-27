@@ -146,6 +146,57 @@ pub fn normalize_container_name(raw: &str) -> String {
     raw.trim().trim_start_matches('/').to_string()
 }
 
+pub fn find_matching_container_index(
+    candidates: &[(String, String)],
+    raw_name_or_id: &str,
+) -> AppResult<usize> {
+    let target = normalize_container_name(raw_name_or_id);
+    if target.is_empty() {
+        return Err(AppError::Validation(
+            "Container name or ID cannot be empty".into(),
+        ));
+    }
+    if let Some(idx) = candidates
+        .iter()
+        .position(|(id, name)| name == &target || id == &target)
+    {
+        return Ok(idx);
+    }
+    let is_valid_hex_prefix = target.len() >= 12
+        && target.len() <= 64
+        && target
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !is_valid_hex_prefix {
+        return Err(AppError::NotFound(format!(
+            "Container '{}' not found",
+            target
+        )));
+    }
+    let matches: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, _))| id.starts_with(&target))
+        .map(|(idx, _)| idx)
+        .collect();
+    match matches.len() {
+        1 => Ok(matches[0]),
+        0 => Err(AppError::NotFound(format!(
+            "Container '{}' not found",
+            target
+        ))),
+        _ => Err(AppError::Conflict(format!(
+            "Ambiguous container ID prefix '{}'",
+            target
+        ))),
+    }
+}
+
+fn contains_token_word_bounded(text: &str, token: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| !part.is_empty() && (part == token || part.starts_with(token) && part.len() == token.len()))
+}
+
 pub fn classify_protection(
     name: &str,
     image: &str,
@@ -156,6 +207,8 @@ pub fn classify_protection(
     let norm = normalize_container_name(name);
     let name_lc = norm.to_ascii_lowercase();
     let image_lc = image.to_ascii_lowercase();
+    let image_tail = image_lc.rsplit('/').next().unwrap_or(&image_lc);
+    let image_base = image_tail.split([':', '@']).next().unwrap_or(image_tail);
 
     if managed_db_names.contains(&norm) || managed_db_names.contains(&name_lc) {
         return Some(ProtectionReason::ManagedDb);
@@ -167,11 +220,11 @@ pub fn classify_protection(
     ) || name_lc.starts_with("dockdeck-")
         || name_lc.starts_with("homelab-panel-")
         || name_lc.starts_with("traefik-");
-    let is_system_image = image_lc.contains("traefik")
-        || image_lc.contains("cloudflared")
-        || image_lc.contains("tailscale")
-        || image_lc.starts_with("dockdeck")
-        || image_lc.contains("/dockdeck:");
+    let is_system_image = image_base.contains("traefik")
+        || image_base.contains("cloudflared")
+        || image_base.contains("tailscale")
+        || image_base == "dockdeck"
+        || image_base.starts_with("dockdeck-");
     let is_system_label = labels
         .get("dockdeck.protected")
         .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
@@ -181,7 +234,7 @@ pub fn classify_protection(
     }
 
     if name_lc.contains("hermes")
-        || image_lc.contains("hermes")
+        || image_base.contains("hermes")
         || labels
             .get("dockdeck.role")
             .map(|v| v.eq_ignore_ascii_case("agent"))
@@ -206,9 +259,9 @@ pub fn classify_protection(
         "timescaledb",
         "cockroachdb",
     ];
-    let image_repo = image_lc.split(':').next().unwrap_or(&image_lc);
-    let image_base = image_repo.rsplit('/').next().unwrap_or(image_repo);
-    if DB_TOKENS.iter().any(|tok| image_base.contains(tok)) {
+    if DB_TOKENS.iter().any(|tok| {
+        image_base.contains(tok) || contains_token_word_bounded(&name_lc, tok)
+    }) {
         return Some(ProtectionReason::DatabaseHeuristic);
     }
 
@@ -318,6 +371,8 @@ pub struct RuleEvaluation {
     pub capacity_rule: Option<&'static str>,
     pub flood_triggered: bool,
     pub capacity_percent: f64,
+    pub should_auto_stop_capacity: bool,
+    pub should_auto_stop_flood: bool,
     pub should_auto_stop: bool,
     pub resolve_capacity: bool,
     pub calm_for_flood_resolve: bool,
@@ -344,14 +399,10 @@ pub fn evaluate_container_rules(
 
     let warn_pct = policy.warn_percent.clamp(10, 95) as f64;
     let crit_pct = policy.critical_percent.clamp(20, 98) as f64;
-    let emerg_pct = policy
-        .emergency_stop_percent
-        .clamp(85, 99)
-        .max(cfg.default_emergency_stop_percent as i64) as f64;
     let eff_emerg_pct = if policy.emergency_stop_percent > 0 {
         policy.emergency_stop_percent.clamp(85, 99) as f64
     } else {
-        emerg_pct
+        cfg.default_emergency_stop_percent.clamp(85, 99) as f64
     };
 
     let capacity_rule = if capacity_percent >= eff_emerg_pct {
@@ -383,19 +434,21 @@ pub fn evaluate_container_rules(
 
     let emergency_eligible =
         capacity_rule == Some("capacity_emergency") && eligible_capacity_percent >= eff_emerg_pct;
-    let trigger_stop = flood_triggered || emergency_eligible;
-
-    let should_auto_stop = is_running
-        && trigger_stop
+    let can_stop = is_running
         && cfg.auto_stop_global_enabled
         && policy.auto_stop_enabled != 0
         && !is_protected
         && !in_grace_window;
+    let should_auto_stop_capacity = can_stop && emergency_eligible;
+    let should_auto_stop_flood = can_stop && flood_triggered;
+    let should_auto_stop = should_auto_stop_capacity || should_auto_stop_flood;
 
     RuleEvaluation {
         capacity_rule,
         flood_triggered,
         capacity_percent,
+        should_auto_stop_capacity,
+        should_auto_stop_flood,
         should_auto_stop,
         resolve_capacity,
         calm_for_flood_resolve,
@@ -476,7 +529,7 @@ pub fn verify_agent_token(presented: &str, expected_hash_hex: &str) -> bool {
 
 pub fn should_send_webhook(
     _rule_kind: &str,
-    action_taken: &str,
+    _action_taken: &str,
     container_is_running: bool,
     is_new: bool,
     escalated: bool,
@@ -485,14 +538,14 @@ pub fn should_send_webhook(
     cooldown_mins: u64,
     now: DateTime<Utc>,
 ) -> bool {
-    if is_new || escalated || just_auto_stopped {
+    if just_auto_stopped {
         return true;
-    }
-    if action_taken == "auto_stopped" && !container_is_running {
-        return false;
     }
     if !container_is_running {
         return false;
+    }
+    if is_new || escalated {
+        return true;
     }
     match last_notified_at.and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
         None => true,
@@ -504,11 +557,23 @@ pub fn should_send_webhook(
 }
 
 pub fn build_hermes_config_snippet(webhook_url: &str) -> String {
-    let route = webhook_url
+    let raw_route = webhook_url
         .rsplit("/webhooks/")
         .next()
-        .filter(|s| !s.is_empty() && !s.contains('/'))
-        .unwrap_or("dockdeck-storage");
+        .unwrap_or("")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let route = if !raw_route.is_empty()
+        && raw_route.len() <= 64
+        && raw_route
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        raw_route
+    } else {
+        "dockdeck-storage"
+    };
     format!(
         r#"# ~/.hermes/.env
 WEBHOOK_ENABLED=true
@@ -696,6 +761,7 @@ struct ScanCache {
     host_free_bytes: i64,
     helper_storage_supported: bool,
     calm_since: HashMap<String, DateTime<Utc>>,
+    prev_measured_keys: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -781,7 +847,7 @@ impl StorageWatcherService {
         .await
         .unwrap_or_default();
         rows.into_iter()
-            .map(|(n,)| normalize_container_name(&n))
+            .map(|(n,)| normalize_container_name(&n).to_ascii_lowercase())
             .collect()
     }
 
@@ -1075,7 +1141,10 @@ impl StorageWatcherService {
         let (webhook_enabled, webhook_url, webhook_secret) = self.load_webhook_settings().await;
 
         let mut items = Vec::with_capacity(raw_containers.len());
-        let mut calm_since = { self.cache.read().await.calm_since.clone() };
+        let (mut calm_since, mut prev_measured_keys) = {
+            let g = self.cache.read().await;
+            (g.calm_since.clone(), g.prev_measured_keys.clone())
+        };
 
         for c in &raw_containers {
             let policy = policies
@@ -1085,17 +1154,18 @@ impl StorageWatcherService {
             let reason = prot_map.get(&c.name).copied().flatten();
             let is_protected = reason.is_some();
 
-            // Log size via root helper first, then direct metadata fallback
-            let log_bytes = if helper_storage_supported {
-                match self.sysctl.measure_container_log_size(&c.id).await {
-                    Some(b) => b,
-                    None => {
+            // Log size via root helper first; only flip helper_storage_supported off on explicit unsupported/missing subcommand
+            let (log_bytes, log_measured_by_helper) = if helper_storage_supported {
+                match self.sysctl.measure_container_log_size_checked(&c.id).await {
+                    Ok(b) => (b, true),
+                    Err(true) => {
                         helper_storage_supported = false;
-                        read_direct_log_size(c.log_path.as_deref())
+                        (read_direct_log_size(c.log_path.as_deref()), false)
                     }
+                    Err(false) => (read_direct_log_size(c.log_path.as_deref()), false),
                 }
             } else {
-                read_direct_log_size(c.log_path.as_deref())
+                (read_direct_log_size(c.log_path.as_deref()), false)
             };
 
             let mut volumes_bytes: u64 = 0;
@@ -1105,6 +1175,10 @@ impl StorageWatcherService {
             let mut shared_with_protected = false;
             let mut unreadable_bind_mounts = 0usize;
             let mut seen_keys = HashSet::new();
+            let mut current_measured_keys = HashSet::new();
+            if log_measured_by_helper {
+                current_measured_keys.insert("log".to_string());
+            }
 
             for m in &c.mounts {
                 if m.mount_type == "volume" && !m.name.is_empty() {
@@ -1112,7 +1186,13 @@ impl StorageWatcherService {
                     if !seen_keys.insert(key.clone()) {
                         continue;
                     }
-                    let size = volume_sizes.get(&m.name).copied().unwrap_or(0);
+                    let size = match volume_sizes.get(&m.name) {
+                        Some(&b) => {
+                            current_measured_keys.insert(key.clone());
+                            b
+                        }
+                        None => 0,
+                    };
                     volumes_bytes = volumes_bytes.saturating_add(size);
                     let owners = mount_owners.get(&key).map(|v| v.as_slice()).unwrap_or(&[]);
                     let shared = owners.len() > 1;
@@ -1131,7 +1211,10 @@ impl StorageWatcherService {
                         continue;
                     }
                     let size = match bind_sizes.get(&m.source) {
-                        Some(Some(b)) => *b,
+                        Some(Some(b)) => {
+                            current_measured_keys.insert(key.clone());
+                            *b
+                        }
                         _ => {
                             unreadable_bind_mounts += 1;
                             0
@@ -1152,13 +1235,19 @@ impl StorageWatcherService {
                 }
             }
 
+            let had_prev = prev_measured_keys.get(&c.name);
+            let measurement_source_expanded = had_prev
+                .map(|prev| current_measured_keys.iter().any(|k| !prev.contains(k)))
+                .unwrap_or(false);
+            prev_measured_keys.insert(c.name.clone(), current_measured_keys);
+
             let total_bytes = (c.writable_bytes + volumes_bytes + bind_mounts_bytes + log_bytes) as i64;
             let eligible_bytes = (c.writable_bytes + eligible_mount_bytes + log_bytes) as i64;
 
-            // Load recent 1h samples for growth/baseline calculation
+            // Load recent 1h samples with persisted eligible_bytes
             let recent_since = (now - chrono::Duration::hours(1)).to_rfc3339();
-            let history_rows: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT recorded_at, total_bytes FROM storage_samples WHERE container_name = ?1 AND recorded_at >= ?2 ORDER BY recorded_at ASC",
+            let history_rows: Vec<(String, i64, i64)> = sqlx::query_as(
+                "SELECT recorded_at, total_bytes, eligible_bytes FROM storage_samples WHERE container_name = ?1 AND recorded_at >= ?2 ORDER BY recorded_at ASC",
             )
             .bind(&c.name)
             .bind(&recent_since)
@@ -1168,14 +1257,23 @@ impl StorageWatcherService {
 
             let points: Vec<StorageSamplePoint> = history_rows
                 .into_iter()
-                .map(|(recorded_at, tb)| StorageSamplePoint {
+                .map(|(recorded_at, tb, eb)| StorageSamplePoint {
                     recorded_at,
                     total_bytes: tb,
-                    eligible_bytes: if shared_with_protected { tb.min(eligible_bytes) } else { tb },
+                    eligible_bytes: if eb > 0 { eb } else { tb },
                 })
                 .collect();
 
-            let growth = compute_growth_metrics(&points, eligible_bytes, &now_rfc3339);
+            let growth = if measurement_source_expanded {
+                GrowthMetrics {
+                    growth_mb_per_min: 0.0,
+                    delta_mb: 0.0,
+                    baseline_mb_per_min: 0.0,
+                    has_baseline: false,
+                }
+            } else {
+                compute_growth_metrics(&points, eligible_bytes, &now_rfc3339)
+            };
 
             // Persist sample
             let _ = sqlx::query(
@@ -1183,9 +1281,9 @@ impl StorageWatcherService {
                 INSERT INTO storage_samples (
                     recorded_at, container_name, container_id, project_slug,
                     writable_bytes, volumes_bytes, bind_mounts_bytes, log_bytes,
-                    total_bytes, host_total_bytes
+                    total_bytes, eligible_bytes, host_total_bytes
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                 "#,
             )
             .bind(&now_rfc3339)
@@ -1197,6 +1295,7 @@ impl StorageWatcherService {
             .bind(bind_mounts_bytes as i64)
             .bind(log_bytes as i64)
             .bind(total_bytes)
+            .bind(eligible_bytes)
             .bind(host_total)
             .execute(&self.pool)
             .await;
@@ -1224,6 +1323,7 @@ impl StorageWatcherService {
 
             // Evaluate & persist capacity / flood incidents
             let mut is_running_after = c.is_running;
+            let mut stopped_this_scan = false;
             if cfg.enabled {
                 if let Some(cap_rule) = eval.capacity_rule {
                     let sev = if cap_rule == "capacity_warn" { "warning" } else { "critical" };
@@ -1231,11 +1331,12 @@ impl StorageWatcherService {
                     let mut action = "alert_only".to_string();
                     let mut just_stopped = false;
                     if cap_rule == "capacity_emergency" && is_running_after {
-                        if eval.should_auto_stop {
+                        if eval.should_auto_stop_capacity {
                             match self.docker.stop_container(&c.id).await {
                                 Ok(_) => {
                                     action = "auto_stopped".to_string();
                                     just_stopped = true;
+                                    stopped_this_scan = true;
                                     is_running_after = false;
                                     crate::services::activity::record_activity(
                                         &self.pool,
@@ -1300,7 +1401,7 @@ impl StorageWatcherService {
                     calm_since.remove(&c.name);
                     let mut action = "alert_only".to_string();
                     let mut just_stopped = false;
-                    if eval.should_auto_stop && is_running_after {
+                    if eval.should_auto_stop_flood && is_running_after {
                         match self.docker.stop_container(&c.id).await {
                             Ok(_) => {
                                 action = "auto_stopped".to_string();
@@ -1321,6 +1422,8 @@ impl StorageWatcherService {
                                 tracing::error!(container = %c.name, error = %e, "Failed to auto-stop flooding container");
                             }
                         }
+                    } else if stopped_this_scan {
+                        action = "auto_stopped".to_string();
                     } else if is_protected {
                         action = "auto_stop_skipped_protected".to_string();
                     } else if in_grace_window {
@@ -1464,6 +1567,7 @@ impl StorageWatcherService {
             guard.helper_storage_supported = helper_storage_supported;
             guard.last_scan_at = Some(now_rfc3339.clone());
             guard.calm_since = calm_since;
+            guard.prev_measured_keys = prev_measured_keys;
             if should_deep {
                 guard.last_deep_scan = Some(std::time::Instant::now());
                 guard.last_deep_scan_at = Some(now_rfc3339);
@@ -1503,20 +1607,39 @@ impl StorageWatcherService {
     ) {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        let existing = sqlx::query_as::<_, StorageIncidentRow>(
-            "SELECT * FROM storage_incidents WHERE container_name = ?1 AND rule_kind = ?2 AND status != 'resolved' ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(container_name)
-        .bind(rule_kind)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
+        let is_capacity = rule_kind.starts_with("capacity_");
+        let existing = if is_capacity {
+            sqlx::query_as::<_, StorageIncidentRow>(
+                "SELECT * FROM storage_incidents WHERE container_name = ?1 AND rule_kind IN ('capacity_warn','capacity_critical','capacity_emergency') AND status != 'resolved' ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(container_name)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+        } else {
+            sqlx::query_as::<_, StorageIncidentRow>(
+                "SELECT * FROM storage_incidents WHERE container_name = ?1 AND rule_kind = ?2 AND status != 'resolved' ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(container_name)
+            .bind(rule_kind)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+        };
 
-        let (incident_id, is_new, escalated, last_notified) = match existing {
+        let (incident_id, is_new, escalated, last_notified, merged_action) = match existing {
             Some(row) => {
-                let esc = row.severity == "warning" && severity == "critical";
-                let merged_action = if just_auto_stopped {
+                let rank = |k: &str| match k {
+                    "capacity_warn" => 1,
+                    "capacity_critical" => 2,
+                    "capacity_emergency" => 3,
+                    _ => 3,
+                };
+                let esc = (row.severity == "warning" && severity == "critical")
+                    || (is_capacity && rank(rule_kind) > rank(&row.rule_kind));
+                let merged_action = if just_auto_stopped || container_is_running {
                     action_taken.to_string()
                 } else {
                     row.action_taken.clone()
@@ -1524,12 +1647,15 @@ impl StorageWatcherService {
                 let _ = sqlx::query(
                     r#"
                     UPDATE storage_incidents
-                    SET severity = ?1, title = ?2, detail = ?3, total_bytes = ?4, limit_bytes = ?5,
-                        capacity_percent = ?6, growth_mb_per_min = ?7, baseline_mb_per_min = ?8,
-                        action_taken = ?9, updated_at = ?10
-                    WHERE id = ?11
+                    SET container_id = ?1, rule_kind = ?2, severity = ?3, title = ?4, detail = ?5,
+                        total_bytes = ?6, limit_bytes = ?7, capacity_percent = ?8,
+                        growth_mb_per_min = ?9, baseline_mb_per_min = ?10,
+                        action_taken = ?11, updated_at = ?12
+                    WHERE id = ?13
                     "#,
                 )
+                .bind(container_id)
+                .bind(rule_kind)
                 .bind(severity)
                 .bind(title)
                 .bind(detail)
@@ -1543,7 +1669,7 @@ impl StorageWatcherService {
                 .bind(row.id)
                 .execute(&self.pool)
                 .await;
-                (row.id, false, esc, row.last_notified_at)
+                (row.id, false, esc, row.last_notified_at, merged_action)
             }
             None => {
                 let res = sqlx::query(
@@ -1574,13 +1700,13 @@ impl StorageWatcherService {
                 .execute(&self.pool)
                 .await;
                 let id = res.map(|r| r.last_insert_rowid()).unwrap_or(0);
-                (id, true, false, None)
+                (id, true, false, None, action_taken.to_string())
             }
         };
 
         if !should_send_webhook(
             rule_kind,
-            action_taken,
+            &merged_action,
             container_is_running,
             is_new,
             escalated,
@@ -1608,7 +1734,7 @@ impl StorageWatcherService {
             "container_id": container_id,
             "project_slug": project_slug,
             "is_protected": is_protected,
-            "action_taken": action_taken,
+            "action_taken": merged_action,
             "storage": {
                 "total_bytes": total_bytes,
                 "limit_bytes": limit_bytes,
@@ -1633,15 +1759,22 @@ impl StorageWatcherService {
             .dispatch_webhook(&format!("storage.{}", rule_kind), webhook_url, webhook_secret, &payload)
             .await;
 
-        let wh_status = if delivery.ok { "delivered" } else { "failed" };
-        let _ = sqlx::query(
-            "UPDATE storage_incidents SET webhook_status = ?1, last_notified_at = ?2 WHERE id = ?3",
-        )
-        .bind(wh_status)
-        .bind(&now_str)
-        .bind(incident_id)
-        .execute(&self.pool)
-        .await;
+        if delivery.ok {
+            let _ = sqlx::query(
+                "UPDATE storage_incidents SET webhook_status = 'delivered', last_notified_at = ?1 WHERE id = ?2",
+            )
+            .bind(&now_str)
+            .bind(incident_id)
+            .execute(&self.pool)
+            .await;
+        } else {
+            let _ = sqlx::query(
+                "UPDATE storage_incidents SET webhook_status = 'failed' WHERE id = ?1",
+            )
+            .bind(incident_id)
+            .execute(&self.pool)
+            .await;
+        }
     }
 
     pub async fn dispatch_webhook(
@@ -1825,19 +1958,19 @@ impl StorageWatcherService {
         name_or_id: &str,
         hours: i64,
     ) -> AppResult<ContainerStorageDetail> {
-        let target = normalize_container_name(name_or_id);
         let guard = self.cache.read().await;
-        let item = guard
+        let candidates: Vec<(String, String)> = guard
             .containers
             .iter()
-            .find(|c| c.container_name == target || c.container_id == target || c.container_id.starts_with(&target))
-            .cloned()
-            .ok_or_else(|| AppError::NotFound(format!("Container '{}' not found in storage cache", target)))?;
+            .map(|c| (c.container_id.clone(), c.container_name.clone()))
+            .collect();
+        let idx = find_matching_container_index(&candidates, name_or_id)?;
+        let item = guard.containers[idx].clone();
         drop(guard);
 
         let since = (Utc::now() - chrono::Duration::hours(hours.clamp(1, 168))).to_rfc3339();
-        let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT recorded_at, total_bytes FROM storage_samples WHERE container_name = ?1 AND recorded_at >= ?2 ORDER BY recorded_at ASC",
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT recorded_at, total_bytes, eligible_bytes FROM storage_samples WHERE container_name = ?1 AND recorded_at >= ?2 ORDER BY recorded_at ASC",
         )
         .bind(&item.container_name)
         .bind(&since)
@@ -1847,10 +1980,10 @@ impl StorageWatcherService {
 
         let history = rows
             .into_iter()
-            .map(|(recorded_at, total_bytes)| StorageSamplePoint {
+            .map(|(recorded_at, total_bytes, eligible_bytes)| StorageSamplePoint {
                 recorded_at,
                 total_bytes,
-                eligible_bytes: total_bytes,
+                eligible_bytes: if eligible_bytes > 0 { eligible_bytes } else { total_bytes },
             })
             .collect();
 
@@ -1871,20 +2004,34 @@ impl StorageWatcherService {
 
     pub async fn is_container_protected_live(&self, name_or_id: &str) -> AppResult<(String, String, Option<ProtectionReason>)> {
         let target = normalize_container_name(name_or_id);
-        let raw_list = self
+        if target.is_empty() {
+            return Err(AppError::Validation(
+                "Container name or ID cannot be empty".into(),
+            ));
+        }
+        let (id, name, image, labels) = self
             .docker
-            .list_containers_with_sizes()
+            .inspect_container_basic(&target)
             .await
-            .map_err(|e| AppError::BadGateway(e.to_string()))?;
-        let c = raw_list
-            .into_iter()
-            .find(|c| c.name == target || c.id == target || c.id.starts_with(&target))
-            .ok_or_else(|| AppError::NotFound(format!("Container '{}' not found", target)))?;
+            .map_err(|e| AppError::NotFound(e.to_string()))?;
+        let is_exact_name = name == target;
+        let is_exact_id = id == target;
+        let is_safe_prefix = target.len() >= 12
+            && target
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && id.starts_with(&target);
+        if !is_exact_name && !is_exact_id && !is_safe_prefix {
+            return Err(AppError::NotFound(format!(
+                "Container '{}' not found",
+                target
+            )));
+        }
         let managed = self.managed_db_container_names().await;
         let policies = self.load_policies_map().await;
-        let manual = policies.get(&c.name).map(|p| p.is_protected != 0).unwrap_or(false);
-        let reason = classify_protection(&c.name, &c.image, &c.labels, &managed, manual);
-        Ok((c.id, c.name, reason))
+        let manual = policies.get(&name).map(|p| p.is_protected != 0).unwrap_or(false);
+        let reason = classify_protection(&name, &image, &labels, &managed, manual);
+        Ok((id, name, reason))
     }
 
     pub async fn prune_old_samples(&self) {
@@ -2259,6 +2406,90 @@ mod tests {
         assert!(!should_send_webhook("capacity_warn", "alert_only", true, false, false, false, Some(recent), 15, now));
         assert!(should_send_webhook("capacity_warn", "alert_only", true, false, false, false, Some(old), 15, now));
         assert!(should_send_webhook("capacity_critical", "alert_only", true, false, true, false, Some(recent), 15, now));
+    }
+
+    #[test]
+    fn test_find_container_target_rejects_empty_and_short_prefix() {
+        let candidates = vec![
+            ("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string(), "alpha".to_string()),
+            ("1111111111112222222222223333333333334444444444445555555555556666".to_string(), "beta".to_string()),
+        ];
+        assert!(find_matching_container_index(&candidates, "///").is_err());
+        assert!(find_matching_container_index(&candidates, "a").is_err());
+        assert!(find_matching_container_index(&candidates, "abcdef").is_err());
+        assert_eq!(find_matching_container_index(&candidates, "abcdef012345").unwrap(), 0);
+        assert_eq!(find_matching_container_index(&candidates, "/beta").unwrap(), 1);
+    }
+
+    #[test]
+    fn test_classify_protection_registry_port_and_db_name() {
+        let managed = HashSet::from(["my-pg-db".to_string()]);
+        let empty = HashMap::new();
+        assert_eq!(
+            classify_protection("svc-1", "localhost:5000/postgres:16", &empty, &managed, false),
+            Some(ProtectionReason::DatabaseHeuristic)
+        );
+        assert_eq!(
+            classify_protection("svc-2", "registry.internal:5000/redis:7", &empty, &managed, false),
+            Some(ProtectionReason::DatabaseHeuristic)
+        );
+        assert_eq!(
+            classify_protection("postgres-primary", "custom/wrapper:latest", &empty, &managed, false),
+            Some(ProtectionReason::DatabaseHeuristic)
+        );
+        assert_eq!(
+            classify_protection("panel", "localhost:5000/dockdeck@sha256:deadbeef", &empty, &managed, false),
+            Some(ProtectionReason::System)
+        );
+        assert_eq!(
+            classify_protection("MY-PG-DB", "custom:latest", &empty, &managed_lowercase(&managed), false),
+            Some(ProtectionReason::ManagedDb)
+        );
+        // Word-bounded check: "credit-app" should NOT match "redis"
+        assert_eq!(
+            classify_protection("credit-app", "myorg/credit-app:latest", &empty, &managed, false),
+            None
+        );
+    }
+
+    fn managed_lowercase(set: &HashSet<String>) -> HashSet<String> {
+        set.iter().map(|s| s.to_ascii_lowercase()).collect()
+    }
+
+    #[test]
+    fn test_rule_evaluation_splits_capacity_and_flood_auto_stop() {
+        let cfg = StorageWatcherConfig::default();
+        let policy = sample_policy("web-app"); // 5 GiB
+        let total = (4.8 * GIB as f64) as i64; // 96% including shared protected mount
+        let eligible = 800 * MIB; // low capacity %, but flooding rapidly
+        let flood = GrowthMetrics {
+            growth_mb_per_min: 150.0,
+            delta_mb: 450.0,
+            baseline_mb_per_min: 1.0,
+            has_baseline: true,
+        };
+        let eval = evaluate_container_rules(&cfg, &policy, total, eligible, 100 * GIB, &flood, true, false, false);
+        assert_eq!(eval.capacity_rule, Some("capacity_emergency"));
+        assert!(!eval.should_auto_stop_capacity);
+        assert!(eval.should_auto_stop_flood);
+    }
+
+    #[test]
+    fn test_should_send_webhook_skips_new_when_already_stopped() {
+        let now = DateTime::parse_from_rfc3339("2026-12-27T05:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!(!should_send_webhook("capacity_emergency", "alert_only", false, true, false, false, None, 15, now));
+        assert!(should_send_webhook("capacity_emergency", "auto_stopped", false, true, false, true, None, 15, now));
+    }
+
+    #[test]
+    fn test_build_hermes_config_snippet_sanitizes_route_key() {
+        let snippet = build_hermes_config_snippet("http://127.0.0.1:8644/webhooks/my-route?token=abc#frag");
+        assert!(snippet.contains("    my-route:\n"));
+        assert!(!snippet.contains("?token="));
+        let evil = build_hermes_config_snippet("http://127.0.0.1:8644/webhooks/bad: key\ninjected");
+        assert!(evil.contains("    dockdeck-storage:\n"));
     }
 
     #[tokio::test]

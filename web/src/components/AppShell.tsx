@@ -32,6 +32,7 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   end?: boolean;
   badge?: number | string;
+  badgeTone?: "default" | "crimson";
 }
 
 interface NavGroup {
@@ -178,11 +179,13 @@ function SlidingSidebarNav({
                   {!collapsed && item.badge !== undefined && (
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-medium tabular-nums shrink-0 ${
-                        isItemActive
-                          ? "bg-white/[0.12] text-[#f4f4f5] border border-white/[0.18]"
-                          : typeof item.badge === "string"
-                            ? "bg-[var(--dd-accent)]/20 text-[#fda492] border border-[var(--dd-accent)]/30"
-                            : "bg-white/[0.05] text-[#a1a1aa] border border-white/10"
+                        item.badgeTone === "crimson"
+                          ? "bg-[var(--dd-crimson)]/20 text-[#fda4af] border border-[var(--dd-crimson)]/40"
+                          : isItemActive
+                            ? "bg-white/[0.12] text-[#f4f4f5] border border-white/[0.18]"
+                            : typeof item.badge === "string"
+                              ? "bg-[var(--dd-accent)]/20 text-[#fda492] border border-[var(--dd-accent)]/30"
+                              : "bg-white/[0.05] text-[#a1a1aa] border border-white/10"
                       }`}
                     >
                       {item.badge}
@@ -417,6 +420,7 @@ export function AppShell({
           label: "Storage Watcher",
           icon: HardDrive,
           badge: storageAlertsCount > 0 ? storageAlertsCount : undefined,
+          badgeTone: storageAlertsCount > 0 ? "crimson" : "default",
         },
         {
           to: "/system",
