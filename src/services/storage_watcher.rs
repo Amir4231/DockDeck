@@ -624,6 +624,20 @@ curl -sS -X POST -H "Authorization: Bearer $DOCKDECK_AGENT_TOKEN" \
   "{base}/api/agent/v1/containers/<container_name>/stop"
 curl -sS -X POST -H "Authorization: Bearer $DOCKDECK_AGENT_TOKEN" \
   "{base}/api/agent/v1/containers/<container_name>/restart"
+
+# 6. Inspect live traffic, top IPs, active bans, and traffic incidents
+curl -sS -H "Authorization: Bearer $DOCKDECK_AGENT_TOKEN" \
+  "{base}/api/agent/v1/traffic"
+curl -sS -H "Authorization: Bearer $DOCKDECK_AGENT_TOKEN" \
+  "{base}/api/agent/v1/traffic/incidents?status=open"
+
+# 7. Manually ban / unban a PUBLIC IP (loopback, LAN, Docker, Tailscale & allowlist return 403)
+curl -sS -X POST -H "Authorization: Bearer $DOCKDECK_AGENT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{{"ip":"203.0.113.42","reason":"Flooding API","duration_mins":30}}' \
+  "{base}/api/agent/v1/traffic/bans"
+curl -sS -X DELETE -H "Authorization: Bearer $DOCKDECK_AGENT_TOKEN" \
+  "{base}/api/agent/v1/traffic/bans/203.0.113.42"
 "#,
         base = base
     )
