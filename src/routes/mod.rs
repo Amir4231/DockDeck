@@ -5,6 +5,7 @@ pub mod auth;
 pub mod containers;
 pub mod databases;
 pub mod github;
+pub mod migration;
 pub mod projects_api;
 pub mod settings;
 pub mod storage;
@@ -301,6 +302,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/settings/agent-token",
             delete(storage::revoke_agent_token),
         )
+        // Full-VPS Migration
+        .route("/api/v1/migration/scan", get(migration::scan))
+        .route("/api/v1/migration/preflight", post(migration::preflight))
+        .route("/api/v1/migration/start", post(migration::start))
+        .route("/api/v1/migration/status", get(migration::status))
+        .route("/api/v1/migration/cancel", post(migration::cancel))
+        .route("/api/v1/migration/rollback", post(migration::rollback))
+        .route("/api/v1/migration/sync-dns", post(migration::sync_dns))
         // Webhooks & SSE Streams
         .route("/api/hooks/deploy/{slug}", post(api::webhook_deploy))
         .route("/api/projects/{slug}/logs/stream", get(api::logs_stream))

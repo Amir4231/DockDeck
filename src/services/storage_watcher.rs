@@ -2054,12 +2054,16 @@ impl StorageWatcherService {
     }
 }
 
-pub fn spawn_storage_watcher(service: StorageWatcherService) {
+pub fn spawn_storage_watcher(service: StorageWatcherService, data_dir: std::path::PathBuf) {
     tokio::spawn(async move {
         let mut tick: u64 = 0;
         // Short initial delay so DB & Docker socket settle on boot.
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         loop {
+            if crate::services::migration_domain::is_migration_standby(&data_dir) {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            }
             let cfg = service.load_config().await;
             if cfg.enabled {
                 if let Err(e) = service.run_scan(tick == 0).await {

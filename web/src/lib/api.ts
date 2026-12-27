@@ -871,3 +871,178 @@ export interface TrafficSamplePoint {
   rx_bytes_per_sec: number;
   tx_bytes_per_sec: number;
 }
+
+// ---------- Full-VPS Migration (/migrate) ----------
+
+export interface MigrationInventoryItem {
+  id: string;
+  category: string;
+  label: string;
+  detail: string;
+  size_bytes: number;
+  locked: boolean;
+  selected_by_default: boolean;
+}
+
+export interface MigrationStageStatus {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "done" | "failed" | "skipped" | string;
+  detail: string;
+}
+
+export interface MigrationDnsStatus {
+  mode: "keep" | "pending_nameservers" | "synced" | "manual_checklist" | "error" | string;
+  domain: string;
+  old_domain: string;
+  dual_host: boolean;
+  nameservers: string[];
+  tunnel_id: string;
+  host_mappings: [string, string][];
+  updated_records: string[];
+  message: string;
+}
+
+export interface MigrationStatusResponse {
+  status:
+    | "idle"
+    | "running"
+    | "completed"
+    | "rolled_back"
+    | "failed"
+    | "manual_intervention_required"
+    | string;
+  job_id: string;
+  target_host: string;
+  started_at: string;
+  updated_at: string;
+  current_stage: string;
+  past_downtime: boolean;
+  standby_active: boolean;
+  target_panel_url: string;
+  tailscale_ip: string;
+  tailscale_login_hint: string;
+  stages: MigrationStageStatus[];
+  log_tail: string;
+  error: string | null;
+  dns: MigrationDnsStatus | null;
+  skipped_items: string[];
+  changed_env_keys: string[];
+  health_summary: string[];
+}
+
+export interface MigrationScanResponse {
+  helper_ready: boolean;
+  helper_install_command: string;
+  current_domain: string;
+  total_estimated_bytes: number;
+  local_images_bytes: number;
+  items: MigrationInventoryItem[];
+  excluded_auto: string[];
+  status: MigrationStatusResponse | null;
+}
+
+export interface MigrationPreflightRequest {
+  target_host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_password: string;
+  required_bytes: number;
+}
+
+export interface MigrationPreflightResponse {
+  ok: boolean;
+  os_name: string;
+  os_id: string;
+  arch: string;
+  cpu_cores: number;
+  ram_total_mb: number;
+  disk_free_bytes: number;
+  required_bytes: number;
+  docker_installed: boolean;
+  dockdeck_exists: boolean;
+  internet_ok: boolean;
+  host_fingerprint: string;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface MigrationStartRequest {
+  target_host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_password: string;
+  selected_ids: string[];
+  domain_mode: "keep" | "new";
+  new_domain?: string;
+  dual_host: boolean;
+  rewrite_env_urls: boolean;
+  cloudflare_token?: string;
+  tailscale_auth_key?: string;
+  overwrite_existing: boolean;
+}
+
+export interface MigrationSyncDnsRequest {
+  new_domain: string;
+  old_domain: string;
+  dual_host: boolean;
+  cloudflare_token: string;
+  hostnames: string[];
+}
+
+export interface MigrationSyncDnsResponse {
+  zone_status: "active" | "pending" | "error" | string;
+  nameservers: string[];
+  updated_records: string[];
+  tunnel_updated: boolean;
+  message: string;
+}
+
+export function scanMigration(): Promise<MigrationScanResponse> {
+  return apiFetch<MigrationScanResponse>("/api/v1/migration/scan");
+}
+
+export function preflightMigration(
+  req: MigrationPreflightRequest
+): Promise<MigrationPreflightResponse> {
+  return apiFetch<MigrationPreflightResponse>("/api/v1/migration/preflight", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export function startMigration(
+  req: MigrationStartRequest
+): Promise<MigrationStatusResponse> {
+  return apiFetch<MigrationStatusResponse>("/api/v1/migration/start", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export function getMigrationStatus(): Promise<MigrationStatusResponse> {
+  return apiFetch<MigrationStatusResponse>("/api/v1/migration/status");
+}
+
+export function cancelMigration(): Promise<MigrationStatusResponse> {
+  return apiFetch<MigrationStatusResponse>("/api/v1/migration/cancel", {
+    method: "POST",
+  });
+}
+
+export function rollbackMigration(force = false): Promise<MigrationStatusResponse> {
+  return apiFetch<MigrationStatusResponse>("/api/v1/migration/rollback", {
+    method: "POST",
+    body: JSON.stringify({ force }),
+  });
+}
+
+export function syncMigrationDns(
+  req: MigrationSyncDnsRequest
+): Promise<MigrationSyncDnsResponse> {
+  return apiFetch<MigrationSyncDnsResponse>("/api/v1/migration/sync-dns", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+

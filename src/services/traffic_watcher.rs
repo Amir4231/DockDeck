@@ -1573,12 +1573,18 @@ impl TrafficWatcherService {
     }
 }
 
-pub fn spawn_traffic_watcher(service: TrafficWatcherService) {
+pub fn spawn_traffic_watcher(service: TrafficWatcherService, data_dir: std::path::PathBuf) {
     tokio::spawn(async move {
         let mut tick: u64 = 0;
         tokio::time::sleep(Duration::from_secs(6)).await;
-        let _ = service.sync_traefik_bans_file().await;
+        if !crate::services::migration_domain::is_migration_standby(&data_dir) {
+            let _ = service.sync_traefik_bans_file().await;
+        }
         loop {
+            if crate::services::migration_domain::is_migration_standby(&data_dir) {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            }
             service.run_tick().await;
             if tick % 240 == 0 {
                 service.prune_old_samples().await;

@@ -29,6 +29,7 @@ pub fn spawn_auto_deploy_watcher(
     crypto: CryptoService,
     docker: DockerService,
     deploy: DeployEngine,
+    data_dir: std::path::PathBuf,
 ) {
     tokio::spawn(async move {
         let mut last_checked: HashMap<i64, Instant> = HashMap::new();
@@ -39,6 +40,10 @@ pub fn spawn_auto_deploy_watcher(
         );
 
         loop {
+            if crate::services::migration_domain::is_migration_standby(&data_dir) {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            }
             if docker.is_connected().await {
                 if let Ok(projects) = sqlx::query_as::<_, Project>(&query_sql)
                     .fetch_all(&pool)

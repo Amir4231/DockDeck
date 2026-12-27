@@ -64,6 +64,11 @@ pub async fn webhook_deploy(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<WebhookResponse>> {
+    if crate::services::migration_domain::is_migration_standby(&state.config.data_dir()) {
+        return Err(AppError::ServiceUnavailable(
+            "Server migrated to standby mode".to_string(),
+        ));
+    }
     validate_slug(&slug)?;
 
     let sql = format!("SELECT {} FROM projects WHERE slug = ?1", PROJECT_SELECT_COLS);

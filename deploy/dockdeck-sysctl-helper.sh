@@ -613,6 +613,125 @@ EOF
     fi
     ;;
 
+  migrate-scan)
+    [[ -x /usr/local/sbin/dockdeck-migrate-worker ]] || {
+      echo "Migration worker not installed at /usr/local/sbin/dockdeck-migrate-worker" >&2
+      exit 3
+    }
+    exec /usr/local/sbin/dockdeck-migrate-worker scan
+    ;;
+
+  migrate-preflight)
+    [[ -x /usr/local/sbin/dockdeck-migrate-worker ]] || {
+      echo "Migration worker not installed at /usr/local/sbin/dockdeck-migrate-worker" >&2
+      exit 3
+    }
+    exec /usr/local/sbin/dockdeck-migrate-worker preflight
+    ;;
+
+  migrate-start)
+    [[ -x /usr/local/sbin/dockdeck-migrate-worker ]] || {
+      echo "Migration worker not installed at /usr/local/sbin/dockdeck-migrate-worker" >&2
+      exit 3
+    }
+    install -d -m 0700 /run/dockdeck-migrate
+    LOCK_FILE="/run/dockdeck-migrate/lock"
+    exec 9>"$LOCK_FILE"
+    if ! flock -n 9; then
+      echo "Another VPS migration job is already running." >&2
+      exit 9
+    fi
+    JOB_ID="$(date -u +%Y%m%d%H%M%S)-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    JOB_DIR="/run/dockdeck-migrate/${JOB_ID}"
+    install -d -m 0700 "$JOB_DIR"
+    JOB_FILE="${JOB_DIR}/job.json"
+    umask 077
+    cat >"$JOB_FILE"
+    chmod 0600 "$JOB_FILE"
+    [[ -s "$JOB_FILE" ]] || {
+      rm -rf "$JOB_DIR"
+      echo "Empty migration job payload on stdin" >&2
+      exit 2
+    }
+    SERVICE_FILE="/etc/systemd/system/homelab-panel.service"
+    DATA_DIR="/srv/dockdeck"
+    PANEL_USER="$(awk -F= '/^User=/{print $2; exit}' "$SERVICE_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+    PANEL_GROUP="$(awk -F= '/^Group=/{print $2; exit}' "$SERVICE_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -n "$PANEL_USER" ]] || PANEL_USER="root"
+    [[ -n "$PANEL_GROUP" ]] || PANEL_GROUP="$PANEL_USER"
+    install -d -m 0750 "${DATA_DIR}/migration"
+    chown "${PANEL_USER}:${PANEL_GROUP}" "${DATA_DIR}/migration" 2>/dev/null || true
+
+    # Write initial running status atomically with owner & mode set before rename
+    umask 022
+    cat >"${DATA_DIR}/migration/status.json.tmp" <<EOF
+{
+  "status": "running",
+  "job_id": "${JOB_ID}",
+  "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "updated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "current_stage": "bootstrap_ssh",
+  "past_downtime": false,
+  "stages": []
+}
+EOF
+    chown "${PANEL_USER}:${PANEL_GROUP}" "${DATA_DIR}/migration/status.json.tmp" 2>/dev/null || true
+    chmod 0644 "${DATA_DIR}/migration/status.json.tmp"
+    mv -f "${DATA_DIR}/migration/status.json.tmp" "${DATA_DIR}/migration/status.json"
+    printf '%s\n' "$JOB_ID" > /run/dockdeck-migrate/active-job
+    chmod 0600 /run/dockdeck-migrate/active-job
+
+    # Hand off flock continuously to detached worker (zero TOCTOU gap)
+    exec 9>&-
+    if command -v systemd-run >/dev/null 2>&1; then
+      systemd-run --unit="dockdeck-migrate-${JOB_ID}" --collect --quiet \
+        /usr/bin/flock -n /run/dockdeck-migrate/lock /usr/local/sbin/dockdeck-migrate-worker run "$JOB_ID"
+    else
+      nohup /usr/bin/flock -n /run/dockdeck-migrate/lock /usr/local/sbin/dockdeck-migrate-worker run "$JOB_ID" >/dev/null 2>&1 &
+    fi
+    printf '{"ok":true,"job_id":"%s"}\n' "$JOB_ID"
+    ;;
+
+  migrate-status)
+    STATUS_FILE="/srv/dockdeck/migration/status.json"
+    if [[ -f "$STATUS_FILE" ]]; then
+      cat "$STATUS_FILE"
+    else
+      echo '{"status":"idle","stages":[]}'
+    fi
+    ;;
+
+  migrate-cancel)
+    [[ -x /usr/local/sbin/dockdeck-migrate-worker ]] || {
+      echo "Migration worker not installed" >&2
+      exit 3
+    }
+    exec /usr/local/sbin/dockdeck-migrate-worker cancel
+    ;;
+
+  migrate-rollback)
+    [[ -x /usr/local/sbin/dockdeck-migrate-worker ]] || {
+      echo "Migration worker not installed" >&2
+      exit 3
+    }
+    if [[ $# -eq 0 ]]; then
+      exec /usr/local/sbin/dockdeck-migrate-worker rollback
+    elif [[ $# -eq 1 && "$1" == "--force" ]]; then
+      exec /usr/local/sbin/dockdeck-migrate-worker rollback --force
+    else
+      echo "Expected: migrate-rollback [--force]" >&2
+      exit 2
+    fi
+    ;;
+
+  migrate-sync-dns)
+    [[ -x /usr/local/sbin/dockdeck-migrate-worker ]] || {
+      echo "Migration worker not installed" >&2
+      exit 3
+    }
+    exec /usr/local/sbin/dockdeck-migrate-worker sync-dns
+    ;;
+
   *)
     echo "Unknown subcommand: $CMD" >&2
     exit 2
