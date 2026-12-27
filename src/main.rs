@@ -25,6 +25,11 @@ async fn main() -> anyhow::Result<()> {
             println!("config ok (version {})", APP_VERSION);
             return Ok(());
         }
+        Some("migrate-rewrite-domain") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            services::migration_domain::run_rewrite_domain_cli(&args).await?;
+            return Ok(());
+        }
         _ => {}
     }
 
@@ -38,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
     let config = AppConfig::from_env()?;
     let pool = db::init_pool(&config.database_url).await?;
 
+    let data_dir = config.data_dir();
     let bind_addr = config.bind_addr.clone();
     let state = AppState::new(config, pool);
 
@@ -54,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
         state.crypto.clone(),
         state.docker.clone(),
         state.deploy.clone(),
+        data_dir.clone(),
     );
 
     // Spawn GitHub Actions workflow run watcher (auto-deploys pushes on GitHub-linked repos)
@@ -62,6 +69,7 @@ async fn main() -> anyhow::Result<()> {
         state.crypto.clone(),
         state.github.clone(),
         state.deploy.clone(),
+        data_dir.clone(),
     );
 
     // Spawn opt-in AC-loss / critical-battery power automation watchdog
@@ -72,10 +80,16 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Spawn per-container Storage Watcher (capacity %, flood detection, auto-stop, Hermes webhook)
-    services::storage_watcher::spawn_storage_watcher(state.storage_watcher.clone());
+    services::storage_watcher::spawn_storage_watcher(
+        state.storage_watcher.clone(),
+        data_dir.clone(),
+    );
 
     // Spawn Cloudflare Tunnel + Traefik v3 Traffic / Rate Limit & DDoS Watcher
-    services::traffic_watcher::spawn_traffic_watcher(state.traffic_watcher.clone());
+    services::traffic_watcher::spawn_traffic_watcher(
+        state.traffic_watcher.clone(),
+        data_dir,
+    );
 
     let app = routes::build_router(state);
 

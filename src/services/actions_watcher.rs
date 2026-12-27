@@ -17,6 +17,7 @@ pub fn spawn_actions_watcher(
     crypto: CryptoService,
     github: GitHubClient,
     deploy: DeployEngine,
+    data_dir: std::path::PathBuf,
 ) {
     tokio::spawn(async move {
         let mut commit_etags: HashMap<i64, String> = HashMap::new();
@@ -27,6 +28,10 @@ pub fn spawn_actions_watcher(
         );
 
         loop {
+            if crate::services::migration_domain::is_migration_standby(&data_dir) {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            }
             if let Some(token) = load_github_token(&pool, &crypto).await {
                 if let Ok(projects) = sqlx::query_as::<_, Project>(&query_sql)
                     .fetch_all(&pool)
