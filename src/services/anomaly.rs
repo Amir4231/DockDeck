@@ -245,6 +245,36 @@ pub fn append_storage_anomalies(
     }
 }
 
+pub fn append_traffic_anomalies(
+    incidents: &mut Vec<AnomalyIncident>,
+    traffic_incidents: &[crate::services::traffic_watcher::TrafficIncidentRow],
+) {
+    for inc in traffic_incidents {
+        if inc.status != "open" {
+            continue;
+        }
+        let is_crit = inc.severity.eq_ignore_ascii_case("critical");
+        incidents.push(AnomalyIncident {
+            id: format!("traffic-{}", inc.id),
+            severity: if is_crit {
+                "Critical".into()
+            } else {
+                "Warning".into()
+            },
+            severity_class: if is_crit {
+                "ledger-tag-crimson".into()
+            } else {
+                "ledger-tag-amber".into()
+            },
+            category: "Traffic".into(),
+            title: inc.title.clone(),
+            detail: inc.detail.clone(),
+            action_label: Some("Traffic".into()),
+            action_href: Some("/traffic".into()),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,5 +365,33 @@ mod tests {
         assert_eq!(incidents.len(), 1);
         assert_eq!(incidents[0].category, "Storage");
         assert_eq!(incidents[0].action_href.as_deref(), Some("/storage"));
+    }
+
+    #[test]
+    fn test_traffic_incidents_surface_in_anomaly_list() {
+        let mut incidents = Vec::new();
+        let traffic = vec![crate::services::traffic_watcher::TrafficIncidentRow {
+            id: 3,
+            project_slug: "api".into(),
+            container_name: "api".into(),
+            client_ip: "203.0.113.42".into(),
+            rule_kind: "ip_flood".into(),
+            severity: "critical".into(),
+            status: "open".into(),
+            title: "IP flood banned".into(),
+            detail: "720 req/min".into(),
+            metric_value: 720.0,
+            baseline_value: 0.0,
+            action_taken: "ip_banned".into(),
+            webhook_status: "delivered".into(),
+            last_notified_at: None,
+            created_at: "2026-12-27T06:00:00Z".into(),
+            updated_at: "2026-12-27T06:00:00Z".into(),
+            resolved_at: None,
+        }];
+        append_traffic_anomalies(&mut incidents, &traffic);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].category, "Traffic");
+        assert_eq!(incidents[0].action_href.as_deref(), Some("/traffic"));
     }
 }

@@ -866,6 +866,57 @@ impl DockerService {
         Ok((id, name, image, labels))
     }
 
+    pub async fn container_network_bytes(&self) -> Vec<(String, String, u64, u64)> {
+        let Some(client) = self.client.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(containers) = client
+            .list_containers(Some(ListContainersOptions::<String> {
+                all: false,
+                ..Default::default()
+            }))
+            .await
+        else {
+            return Vec::new();
+        };
+
+        let mut out = Vec::with_capacity(containers.len());
+        for c in containers {
+            let Some(id) = c.id else { continue };
+            let name = c
+                .names
+                .as_ref()
+                .and_then(|ns| ns.first())
+                .cloned()
+                .unwrap_or_else(|| id.chars().take(12).collect())
+                .trim()
+                .trim_start_matches('/')
+                .to_string();
+            let mut stream = client.stats(
+                &id,
+                Some(StatsOptions {
+                    stream: false,
+                    one_shot: true,
+                }),
+            );
+            let Ok(Some(Ok(stat))) =
+                tokio::time::timeout(Duration::from_secs(3), stream.next()).await
+            else {
+                continue;
+            };
+            let mut rx: u64 = 0;
+            let mut tx: u64 = 0;
+            if let Some(nets) = stat.networks {
+                for iface in nets.values() {
+                    rx = rx.saturating_add(iface.rx_bytes);
+                    tx = tx.saturating_add(iface.tx_bytes);
+                }
+            }
+            out.push((name, id, rx, tx));
+        }
+        out
+    }
+
     pub async fn list_containers_with_sizes(&self) -> Result<Vec<ContainerStorageRaw>> {
         let client = self.client.as_ref().context("Docker client unavailable")?;
         let containers = client
