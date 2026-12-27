@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import {
   apiFetch,
   AuthMe,
+  getMigrationStatus,
   OverviewResponse,
   StorageOverviewResponse,
   TrafficOverviewResponse,
@@ -17,6 +18,7 @@ import { TelemetryPage } from "./pages/TelemetryPage";
 import { StoragePage } from "./pages/StoragePage";
 import { TrafficPage } from "./pages/TrafficPage";
 import { SystemControlPage } from "./pages/SystemControlPage";
+import { MigratePage } from "./pages/MigratePage";
 import { ActivityPage } from "./pages/ActivityPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -26,6 +28,7 @@ function AppInner() {
   const [shellOverview, setShellOverview] = useState<OverviewResponse | null>(null);
   const [storageAlertsCount, setStorageAlertsCount] = useState(0);
   const [trafficAlertsCount, setTrafficAlertsCount] = useState(0);
+  const [standbyActive, setStandbyActive] = useState(false);
   const [checking, setChecking] = useState(true);
 
   const refreshShell = useCallback(async () => {
@@ -33,14 +36,16 @@ function AppInner() {
       const me = await apiFetch<AuthMe>("/api/v1/auth/me");
       setAuth(me);
       if (me.authenticated) {
-        const [ov, st, tr] = await Promise.all([
+        const [ov, st, tr, mg] = await Promise.all([
           apiFetch<OverviewResponse>("/api/v1/overview"),
           apiFetch<StorageOverviewResponse>("/api/v1/storage").catch(() => null),
           apiFetch<TrafficOverviewResponse>("/api/v1/traffic").catch(() => null),
+          getMigrationStatus().catch(() => null),
         ]);
         setShellOverview(ov);
         if (st) setStorageAlertsCount(st.active_critical_count);
         if (tr) setTrafficAlertsCount(tr.active_critical_count);
+        if (mg) setStandbyActive(Boolean(mg.standby_active));
       }
     } catch {
       // ignore
@@ -78,6 +83,7 @@ function AppInner() {
       databasesCount={shellOverview?.managed_databases_count ?? 0}
       storageAlertsCount={storageAlertsCount}
       trafficAlertsCount={trafficAlertsCount}
+      standbyActive={standbyActive}
       onLogout={handleLogout}
     >
       <Routes>
@@ -90,6 +96,7 @@ function AppInner() {
         <Route path="/storage" element={<StoragePage onRefreshShell={refreshShell} />} />
         <Route path="/traffic" element={<TrafficPage onRefreshShell={refreshShell} />} />
         <Route path="/system" element={<SystemControlPage />} />
+        <Route path="/migrate" element={<MigratePage onRefreshShell={refreshShell} />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage onRefreshShell={refreshShell} />} />
         <Route path="*" element={<Navigate to="/" replace />} />

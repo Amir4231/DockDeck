@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
+  ArrowRightLeft,
   ChevronRight,
   Command,
   Cpu,
@@ -283,6 +284,9 @@ function resolveRouteHeader(pathname: string, projectName?: string): {
   if (pathname.startsWith("/traffic")) {
     return { section: "Infrastructure", title: "Traffic & Rate Limits" };
   }
+  if (pathname.startsWith("/migrate")) {
+    return { section: "Infrastructure", title: "VPS Migration" };
+  }
   if (pathname.startsWith("/system")) {
     return { section: "Infrastructure", title: "System Control" };
   }
@@ -300,6 +304,7 @@ export function AppShell({
   databasesCount = 0,
   storageAlertsCount = 0,
   trafficAlertsCount = 0,
+  standbyActive = false,
   onLogout,
 }: {
   children: React.ReactNode;
@@ -309,6 +314,7 @@ export function AppShell({
   databasesCount?: number;
   storageAlertsCount?: number;
   trafficAlertsCount?: number;
+  standbyActive?: boolean;
   onLogout: () => void;
 }) {
   const location = useLocation();
@@ -441,6 +447,7 @@ export function AppShell({
           icon: Sliders,
           badge: updateAvailable ? "New" : undefined,
         },
+        { to: "/migrate", label: "VPS Migration", icon: ArrowRightLeft },
         { to: "/activity", label: "Activity Ledger", icon: History },
         { to: "/settings", label: "Platform Settings", icon: Settings },
       ],
@@ -793,6 +800,20 @@ export function AppShell({
           key={location.pathname}
           className="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-6 max-w-7xl w-full mx-auto ux-stagger"
         >
+          {standbyActive && (
+            <div className="mb-4 rounded-xl bg-[var(--dd-surface)] border border-[#d97706]/45 border-l-[3px] border-l-[#d97706] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs text-[var(--dd-text)]">
+                <span className="font-semibold text-[#fbbf24]">Standby Mode:</span> This server is
+                paused after VPS migration cutover (watchers &amp; deploy webhooks disabled).
+              </div>
+              <Link
+                to="/migrate"
+                className="text-xs font-semibold text-[var(--dd-accent)] hover:underline whitespace-nowrap shrink-0"
+              >
+                Open Migration Status →
+              </Link>
+            </div>
+          )}
           {children}
         </main>
       </div>
