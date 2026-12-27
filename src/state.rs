@@ -13,6 +13,7 @@ use crate::services::github::GitHubClient;
 use crate::services::storage_watcher::StorageWatcherService;
 use crate::services::system_control::SystemControlService;
 use crate::services::telemetry::TelemetryService;
+use crate::services::traffic_watcher::TrafficWatcherService;
 use crate::services::updater::UpdaterService;
 
 #[derive(Clone)]
@@ -26,6 +27,7 @@ pub struct AppState {
     pub telemetry: TelemetryService,
     pub system_control: SystemControlService,
     pub storage_watcher: StorageWatcherService,
+    pub traffic_watcher: TrafficWatcherService,
     pub updater: UpdaterService,
     pub rate_limiter: RateLimiter,
     pub oauth_states: Arc<Mutex<HashMap<String, Instant>>>,
@@ -59,6 +61,12 @@ impl AppState {
             docker.clone(),
             system_control.clone(),
         );
+        let traffic_watcher = TrafficWatcherService::new(
+            pool.clone(),
+            crypto.clone(),
+            docker.clone(),
+            storage_watcher.clone(),
+        );
         let updater = UpdaterService::new();
         let rate_limiter = RateLimiter::new();
         let oauth_states = Arc::new(Mutex::new(HashMap::new()));
@@ -73,6 +81,7 @@ impl AppState {
             telemetry,
             system_control,
             storage_watcher,
+            traffic_watcher,
             updater,
             rate_limiter,
             oauth_states,

@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use serde::Deserialize;
 
 use crate::error::{AppError, AppResult};
@@ -38,6 +38,10 @@ pub fn agent_router(state: AppState) -> Router<AppState> {
             "/api/agent/v1/containers/{name_or_id}/restart",
             post(restart_container),
         )
+        .route("/api/agent/v1/traffic", get(traffic_overview))
+        .route("/api/agent/v1/traffic/incidents", get(traffic_incidents))
+        .route("/api/agent/v1/traffic/bans", post(agent_create_ban))
+        .route("/api/agent/v1/traffic/bans/{ip}", delete(agent_lift_ban))
         .layer(middleware::from_fn_with_state(state, require_agent_token))
 }
 
@@ -249,6 +253,63 @@ async fn stop_container(
         .into_response()
 }
 
+async fn traffic_overview(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
+    let ov = state.traffic_watcher.build_overview().await;
+    Ok(Json(serde_json::to_value(ov).unwrap_or_default()))
+}
+
+async fn traffic_incidents(
+    State(state): State<AppState>,
+    Query(query): Query<IncidentsQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let incidents = state
+        .traffic_watcher
+        .list_incidents(query.status.as_deref())
+        .await;
+    Ok(Json(serde_json::json!({ "incidents": incidents })))
+}
+
+async fn agent_create_ban(
+    State(state): State<AppState>,
+    Json(payload): Json<crate::services::traffic_watcher::CreateBanPayload>,
+) -> Response {
+    match state
+        .traffic_watcher
+        .create_ban(
+            &payload.ip,
+            if payload.reason.trim().is_empty() {
+                "Manual ban by Hermes Agent"
+            } else {
+                &payload.reason
+            },
+            "hermes_agent",
+            &payload.project_slug,
+            payload.duration_mins,
+            0,
+            "hermes-agent",
+        )
+        .await
+    {
+        Ok((row, _is_new)) => (StatusCode::OK, Json(row)).into_response(),
+        Err((code, msg)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+            (
+                status,
+                Json(serde_json::json!({ "error": msg, "code": status.as_u16() })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn agent_lift_ban(
+    State(state): State<AppState>,
+    Path(ip): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    state.traffic_watcher.lift_ban(&ip, "hermes-agent").await?;
+    Ok(Json(serde_json::json!({ "ok": true, "ip": ip })))
+}
+
 async fn restart_container(
     State(state): State<AppState>,
     Path(name_or_id): Path<String>,
@@ -407,5 +468,57 @@ mod tests {
             Some(ProtectionReason::System),
         );
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn test_agent_traffic_bans_reject_protected_and_allow_public_lifecycle() {
+        let state = test_state().await;
+        let (raw, hash, _) = generate_agent_token();
+        upsert_setting(&state.pool, &state.crypto, AGENT_TOKEN_HASH_KEY, &hash)
+            .await
+            .unwrap();
+        // Seed allowlist entry
+        state
+            .traffic_watcher
+            .add_allowlist("198.51.100.77", "office")
+            .await
+            .unwrap();
+
+        let app = crate::routes::build_router(state);
+
+        // Protected / Tailscale / allowlisted IPs must return 403
+        for bad_ip in ["127.0.0.1", "100.64.0.5", "198.51.100.77"] {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/agent/v1/traffic/bans")
+                .header(header::AUTHORIZATION, format!("Bearer {}", raw))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"ip":"{}","reason":"test"}}"#, bad_ip)))
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for {}",
+                bad_ip
+            );
+        }
+
+        // Valid RFC 5737 public IP ban + unban
+        let ban_req = Request::builder()
+            .method("POST")
+            .uri("/api/agent/v1/traffic/bans")
+            .header(header::AUTHORIZATION, format!("Bearer {}", raw))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"ip":"203.0.113.42","reason":"flood","duration_mins":15}"#))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(ban_req).await.unwrap().status(), StatusCode::OK);
+
+        let unban_req = Request::builder()
+            .method("DELETE")
+            .uri("/api/agent/v1/traffic/bans/203.0.113.42")
+            .header(header::AUTHORIZATION, format!("Bearer {}", raw))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.oneshot(unban_req).await.unwrap().status(), StatusCode::OK);
     }
 }

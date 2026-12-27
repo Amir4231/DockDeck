@@ -74,6 +74,9 @@ async fn main() -> anyhow::Result<()> {
     // Spawn per-container Storage Watcher (capacity %, flood detection, auto-stop, Hermes webhook)
     services::storage_watcher::spawn_storage_watcher(state.storage_watcher.clone());
 
+    // Spawn Cloudflare Tunnel + Traefik v3 Traffic / Rate Limit & DDoS Watcher
+    services::traffic_watcher::spawn_traffic_watcher(state.traffic_watcher.clone());
+
     let app = routes::build_router(state);
 
     let listener = TcpListener::bind(&bind_addr)
