@@ -34,6 +34,9 @@ pub async fn start(
         .start_container(&id)
         .await
         .map_err(AppError::Internal)?;
+    if let Ok((_cid, name, _)) = state.storage_watcher.is_container_protected_live(&id).await {
+        let _ = state.storage_watcher.grant_grace_window(&name, 5).await;
+    }
     let msg = format!("Started container {}", short);
     record_activity(&state.pool, "", "container_start", "panel", &msg, "ok").await;
     Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
@@ -66,6 +69,9 @@ pub async fn restart(
         .restart_container(&id)
         .await
         .map_err(AppError::Internal)?;
+    if let Ok((_cid, name, _)) = state.storage_watcher.is_container_protected_live(&id).await {
+        let _ = state.storage_watcher.grant_grace_window(&name, 5).await;
+    }
     let msg = format!("Restarted container {}", short);
     record_activity(&state.pool, "", "container_restart", "panel", &msg, "ok").await;
     Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
