@@ -545,6 +545,70 @@ EOF
     chown "$OWNER" "$STATE_FILE" "$LOG_FILE" 2>/dev/null || true
     ;;
 
+  container-log-size)
+    [[ $# -eq 1 ]] || { echo "Expected: container-log-size <container_id>" >&2; exit 2; }
+    CID="$1"
+    [[ "$CID" =~ ^[0-9a-f]{12,64}$ ]] || {
+      echo "Invalid container ID: must be 12-64 lowercase hex chars" >&2
+      exit 2
+    }
+    TARGET_DIR=""
+    if [[ -d "/var/lib/docker/containers/${CID}" && ! -L "/var/lib/docker/containers/${CID}" ]]; then
+      TARGET_DIR="/var/lib/docker/containers/${CID}"
+    else
+      for d in "/var/lib/docker/containers/${CID}"*; do
+        if [[ -d "$d" && ! -L "$d" ]]; then
+          TARGET_DIR="$d"
+          break
+        fi
+      done
+    fi
+    [[ -n "$TARGET_DIR" ]] || { echo "0"; exit 0; }
+    FULL_ID="$(basename "$TARGET_DIR")"
+    [[ "$FULL_ID" =~ ^[0-9a-f]{64}$ ]] || { echo "Unexpected container dir name" >&2; exit 2; }
+    LOG_FILE="${TARGET_DIR}/${FULL_ID}-json.log"
+    if [[ -f "$LOG_FILE" && ! -L "$LOG_FILE" ]]; then
+      stat -c %s -- "$LOG_FILE"
+    else
+      echo "0"
+    fi
+    ;;
+
+  dir-size)
+    [[ $# -eq 1 ]] || { echo "Expected: dir-size <path>" >&2; exit 2; }
+    RAW_PATH="$1"
+    [[ "$RAW_PATH" == /* && "$RAW_PATH" != *".."* ]] || {
+      echo "Invalid path: must be absolute without traversal" >&2
+      exit 2
+    }
+    if [[ ! -e "$RAW_PATH" ]]; then
+      echo "0"
+      exit 0
+    fi
+    if [[ -L "$RAW_PATH" ]]; then
+      echo "Refusing symlink root path" >&2
+      exit 2
+    fi
+    RESOLVED="$(realpath -e -- "$RAW_PATH")" || { echo "Failed to resolve path" >&2; exit 2; }
+    case "$RESOLVED" in
+      /srv/apps/*|/var/lib/docker/volumes/*) ;;
+      *)
+        echo "Path outside allowlisted storage roots: $RESOLVED" >&2
+        exit 2
+        ;;
+    esac
+    if [[ ! -d "$RESOLVED" ]]; then
+      stat -c %s -- "$RESOLVED"
+      exit 0
+    fi
+    BYTES="$(timeout 5 du -sx --block-size=1 -- "$RESOLVED" 2>/dev/null | cut -f1 || true)"
+    if is_uint "${BYTES:-}"; then
+      echo "$BYTES"
+    else
+      echo "0"
+    fi
+    ;;
+
   *)
     echo "Unknown subcommand: $CMD" >&2
     exit 2

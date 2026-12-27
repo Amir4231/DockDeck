@@ -377,6 +377,31 @@ impl SystemControlService {
         }
     }
 
+    pub async fn measure_container_log_size(&self, container_id: &str) -> Option<u64> {
+        if validate_container_id_hex(container_id).is_err() {
+            return None;
+        }
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let out = self
+            .run_helper(&["container-log-size", container_id])
+            .await
+            .ok()?;
+        out.trim().parse::<u64>().ok()
+    }
+
+    pub async fn measure_dir_size(&self, path: &str) -> Option<u64> {
+        if validate_allowlisted_dir_path(path).is_err() {
+            return None;
+        }
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let out = self.run_helper(&["dir-size", path]).await.ok()?;
+        out.trim().parse::<u64>().ok()
+    }
+
     pub async fn list_services(&self, query: &str, show_all: bool) -> Vec<SystemServiceItem> {
         if !cfg!(target_os = "linux") {
             return Vec::new();
@@ -741,6 +766,36 @@ pub fn validate_pid(pid: u32) -> AppResult<()> {
     if pid <= 1 || pid == std::process::id() {
         return Err(AppError::Validation(
             "Cannot signal PID 1 or the active DockDeck process".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_container_id_hex(id: &str) -> AppResult<()> {
+    let ok = (12..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !ok {
+        return Err(AppError::Validation(
+            "Container ID must be 12-64 lowercase hexadecimal characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_allowlisted_dir_path(path: &str) -> AppResult<()> {
+    if path.is_empty()
+        || !path.starts_with('/')
+        || path.contains("..")
+        || path.chars().any(|c| c.is_control())
+    {
+        return Err(AppError::Validation("Invalid storage path".into()));
+    }
+    let allowed = path.starts_with("/srv/apps/") || path.starts_with("/var/lib/docker/volumes/");
+    if !allowed {
+        return Err(AppError::Validation(
+            "Path is outside allowlisted storage roots".into(),
         ));
     }
     Ok(())
@@ -1266,6 +1321,23 @@ mod tests {
         assert!(validate_pid(0).is_err());
         assert!(validate_pid(std::process::id()).is_err());
         assert!(validate_pid(999_999).is_ok());
+    }
+
+    #[test]
+    fn test_validate_storage_helper_args() {
+        assert!(validate_container_id_hex("abcdef012345").is_ok());
+        assert!(validate_container_id_hex(&"a1".repeat(32)).is_ok());
+        assert!(validate_container_id_hex("short").is_err());
+        assert!(validate_container_id_hex("ABCDEF012345").is_err());
+        assert!(validate_container_id_hex("../0123456789ab").is_err());
+
+        assert!(validate_allowlisted_dir_path("/srv/apps/_databases/pg/data").is_ok());
+        assert!(validate_allowlisted_dir_path("/var/lib/docker/volumes/myvol/_data").is_ok());
+        assert!(validate_allowlisted_dir_path("/srv/apps/../etc").is_err());
+        assert!(validate_allowlisted_dir_path("/home/amir/data").is_err());
+        assert!(validate_allowlisted_dir_path("/").is_err());
+        assert!(validate_allowlisted_dir_path("/proc/1").is_err());
+        assert!(validate_allowlisted_dir_path("").is_err());
     }
 
     #[test]
